@@ -28,6 +28,8 @@ class OperationsTests(unittest.TestCase):
                 }
             },
             "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+            "State": {"Running": True},
             "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
         }
         operations.validate_container_scope("aether-h2", container)
@@ -56,6 +58,8 @@ class OperationsTests(unittest.TestCase):
                 }
             },
             "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1819"}]}},
+            "State": {"Running": True},
             "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1819"}]}},
         }
         with self.assertRaises(operations.OperationsError):
@@ -71,6 +75,56 @@ class OperationsTests(unittest.TestCase):
             },
             "Mounts": [{"Type": "bind", "Source": "/opt/aether-xray/data/aether/h2", "Destination": "/data"}],
             "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_accepts_stopped_container_from_host_config_bindings(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+            "State": {"Running": False, "Status": "exited"},
+            "NetworkSettings": {"Ports": {"1819/tcp": None}},
+        }
+        operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_rejects_stopped_container_with_public_host_config_binding(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1819"}]}},
+            "State": {"Running": False, "Status": "exited"},
+            "NetworkSettings": {"Ports": {"1819/tcp": None}},
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_rejects_runtime_binding_drift_while_running(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+            "State": {"Running": True},
+            "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1819"}]}},
         }
         with self.assertRaises(operations.OperationsError):
             operations.validate_container_scope("aether-h2", container)

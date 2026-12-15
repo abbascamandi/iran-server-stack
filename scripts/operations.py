@@ -217,13 +217,39 @@ def validate_container_scope(service: str, container: dict[str, Any]) -> None:
         if instance is None:
             raise OperationsError(f"No instance manifest found for {service}")
         port_key = f"{instance['container_port']}/tcp"
-        bindings = ((container.get("NetworkSettings") or {}).get("Ports") or {}).get(port_key) or []
         expected_binding = ("127.0.0.1", str(instance["host_port"]))
-        actual_bindings = {(item.get("HostIp"), item.get("HostPort")) for item in bindings}
-        if actual_bindings != {expected_binding}:
+
+        # HostConfig retains the configured publish address even while the
+        # container is stopped. NetworkSettings.Ports may be empty in that state.
+        configured_bindings = (
+            (container.get("HostConfig") or {}).get("PortBindings") or {}
+        ).get(port_key) or []
+        actual_configured = {
+            (item.get("HostIp"), item.get("HostPort"))
+            for item in configured_bindings
+            if isinstance(item, dict)
+        }
+        if actual_configured != {expected_binding}:
             raise OperationsError(
-                f"Refusing to operate on {service}: published TCP port does not match the loopback manifest"
+                f"Refusing to operate on {service}: configured TCP port does not match the loopback manifest"
             )
+
+        # While running, also verify Docker's effective runtime mapping.
+        # A stopped container has no active runtime mapping to inspect.
+        state = container.get("State") or {}
+        if state.get("Running"):
+            runtime_bindings = (
+                (container.get("NetworkSettings") or {}).get("Ports") or {}
+            ).get(port_key) or []
+            actual_runtime = {
+                (item.get("HostIp"), item.get("HostPort"))
+                for item in runtime_bindings
+                if isinstance(item, dict)
+            }
+            if actual_runtime != {expected_binding}:
+                raise OperationsError(
+                    f"Refusing to operate on {service}: published TCP port does not match the loopback manifest"
+                )
 
 
 def _instance_host_port(service: str) -> int:
