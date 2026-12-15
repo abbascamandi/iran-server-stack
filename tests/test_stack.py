@@ -119,6 +119,92 @@ class StackTests(unittest.TestCase):
         self.assertIn("./runtime/acme:/root/.acme.sh", panel["volumes"])
         self.assertIn("./runtime/certs:/root/cert", panel["volumes"])
 
+    def test_up_starts_only_selected_aether_instance(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            args = SimpleNamespace(targets=["h2"], all=False, panel=False)
+            with patch.object(stack, "ROOT", root), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose", return_value=0) as run:
+                self.assertEqual(stack.cmd_up(args), 0)
+            self.assertEqual(run.call_args.args[0], ["up", "-d", "--no-deps", "aether-h2"])
+            self.assertTrue((root / "runtime/aether/h2").is_dir())
+            self.assertFalse((root / "runtime/aether/psiphon").exists())
+            self.assertFalse((root / "runtime/3xui").exists())
+
+    def test_up_can_start_panel_without_starting_aether(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            args = SimpleNamespace(targets=["panel"], all=False, panel=False)
+            with patch.object(stack, "ROOT", root), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose", return_value=0) as run:
+                self.assertEqual(stack.cmd_up(args), 0)
+            self.assertEqual(run.call_args.args[0], ["--profile", "panel", "up", "-d", "--no-deps", "x-ui"])
+            self.assertTrue((root / "runtime/3xui").is_dir())
+            self.assertFalse((root / "runtime/aether").exists())
+
+    def test_up_without_targets_preserves_legacy_all_aether_behavior(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            args = SimpleNamespace(targets=[], all=False, panel=False)
+            with patch.object(stack, "ROOT", root), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose", return_value=0) as run:
+                self.assertEqual(stack.cmd_up(args), 0)
+            self.assertEqual(run.call_args.args[0], ["up", "-d", "--no-deps", "aether-h2", "aether-psiphon"])
+
+    def test_up_all_includes_panel_and_all_aether_instances(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            args = SimpleNamespace(targets=[], all=True, panel=False)
+            with patch.object(stack, "ROOT", root), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose", return_value=0) as run:
+                self.assertEqual(stack.cmd_up(args), 0)
+            self.assertEqual(run.call_args.args[0], ["--profile", "panel", "up", "-d", "--no-deps", "aether-h2", "aether-psiphon", "x-ui"])
+
+    def test_up_rejects_unknown_target_before_compose(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            args = SimpleNamespace(targets=["does-not-exist"], all=False, panel=False)
+            with patch.object(stack, "ROOT", root), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose") as run:
+                with self.assertRaises(stack.StackError):
+                    stack.cmd_up(args)
+                run.assert_not_called()
+
+    def test_stop_targets_only_selected_module(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        args = SimpleNamespace(targets=["psiphon"], all=False)
+        with patch.object(stack, "check_env_for_deploy"), patch.object(stack, "run_compose", return_value=0) as run:
+            self.assertEqual(stack.cmd_stop(args), 0)
+        self.assertEqual(run.call_args.args[0], ["stop", "aether-psiphon"])
+
+    def test_restart_targets_only_panel(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        args = SimpleNamespace(targets=["panel"], all=False)
+        with patch.object(stack, "check_env_for_deploy"), patch.object(stack, "run_compose", return_value=0) as run:
+            self.assertEqual(stack.cmd_restart(args), 0)
+        self.assertEqual(run.call_args.args[0], ["--profile", "panel", "restart", "x-ui"])
+
+    def test_stop_requires_explicit_target_or_all(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        args = SimpleNamespace(targets=[], all=False)
+        with patch.object(stack, "check_env_for_deploy"), patch.object(stack, "run_compose") as run:
+            with self.assertRaises(stack.StackError):
+                stack.cmd_stop(args)
+            run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -55,17 +55,36 @@ python3 scripts/stack.py validate
 python3 -m unittest discover -s tests -v
 ```
 
-برای اجرای نمونه‌های Aether:
+برای اجرای مستقل ماژول‌ها، شناسهٔ هر نمونه از نام فایل‌های `aether/instances/*.json` گرفته می‌شود:
 
 ```bash
-python3 scripts/stack.py up
+# فقط نمونهٔ H2
+python3 scripts/stack.py up h2
+
+# فقط نمونهٔ Psiphon
+python3 scripts/stack.py up psiphon
+
+# فقط پنل 3x-ui
+python3 scripts/stack.py up panel
+
+# دو نمونهٔ Aether و پنل با هم
+python3 scripts/stack.py up h2 psiphon panel
+
+# همهٔ ماژول‌ها
+python3 scripts/stack.py up --all
 ```
 
-برای اجرای Aether و پنل:
+برای سازگاری با رفتار قبلی، `python3 scripts/stack.py up` همچنان تمام نمونه‌های Aether (بدون پنل) را اجرا می‌کند و `up --panel` تمام نمونه‌های Aether به‌علاوهٔ پنل را اجرا می‌کند.
+
+توقف و راه‌اندازی مجدد نیز به‌صورت هدفمند انجام می‌شود و داده‌های runtime را حذف نمی‌کند:
 
 ```bash
-python3 scripts/stack.py up --panel
+python3 scripts/stack.py stop h2
+python3 scripts/stack.py restart panel
+python3 scripts/stack.py stop --all
 ```
+
+`stop` و `restart` به هدف صریح یا `--all` نیاز دارند؛ هیچ‌کدام داده‌ها، volumeها یا فایل‌های runtime را حذف نمی‌کنند.
 
 این دستورها فقط برای نصب تمیز روی سرور جدید نوشته شده‌اند. روی سروری که پروژهٔ دیگری با نام کانتینرهای یکسان دارد، قبل از استفاده باید نام پروژه/کانتینرها و پورت‌ها بررسی شوند.
 

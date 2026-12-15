@@ -217,17 +217,94 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return run_compose(["config", "--quiet"], env_file)
 
 
+def resolve_target_services(
+    targets: list[str],
+    *,
+    all_modules: bool = False,
+    default_all_aether: bool = False,
+    include_panel: bool = False,
+) -> list[str]:
+    """Resolve manifest instance IDs and the optional panel to Compose service names."""
+    instances = load_instances()
+    instance_ids = [item["id"] for item in instances]
+    requested = list(dict.fromkeys(targets or []))
+
+    if all_modules and requested:
+        raise StackError("--all cannot be combined with individual module targets")
+
+    if all_modules:
+        selected_ids = instance_ids
+        include_panel = True
+    elif not requested:
+        if not default_all_aether:
+            raise StackError("Specify one or more module IDs, 'panel', or --all")
+        # Backward-compatible default: start every Aether instance, but not the panel.
+        selected_ids = instance_ids
+    else:
+        unknown = [item for item in requested if item != "panel" and item not in instance_ids]
+        if unknown:
+            available = ", ".join([*instance_ids, "panel"])
+            raise StackError(
+                f"Unknown module target(s): {', '.join(unknown)}. Available targets: {available}"
+            )
+        selected_ids = [item for item in requested if item in instance_ids]
+        include_panel = include_panel or "panel" in requested
+
+    services = [f"aether-{instance_id}" for instance_id in selected_ids]
+    if include_panel:
+        services.append("x-ui")
+    if not services:
+        raise StackError("No services were selected")
+    return services
+
+
+def _prepare_runtime_for_services(services: list[str]) -> None:
+    for service in services:
+        if service.startswith("aether-"):
+            instance_id = service.removeprefix("aether-")
+            (ROOT / "runtime" / "aether" / instance_id).mkdir(
+                mode=0o700, parents=True, exist_ok=True
+            )
+        elif service == "x-ui":
+            for name in ("3xui", "acme", "certs", "env"):
+                (ROOT / "runtime" / name).mkdir(
+                    mode=0o700, parents=True, exist_ok=True
+                )
+
+
+def _compose_profile_args(services: list[str]) -> list[str]:
+    return ["--profile", "panel"] if "x-ui" in services else []
+
+
 def cmd_up(args: argparse.Namespace) -> int:
     check_env_for_deploy()
     render()
-    for item in load_instances():
-        (ROOT / "runtime" / "aether" / item["id"]).mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in ("3xui", "acme", "certs", "env"):
-        (ROOT / "runtime" / name).mkdir(mode=0o700, parents=True, exist_ok=True)
-    command: list[str] = []
-    if args.panel:
-        command += ["--profile", "panel"]
-    command += ["up", "-d"]
+    services = resolve_target_services(
+        getattr(args, "targets", []),
+        all_modules=getattr(args, "all", False),
+        default_all_aether=True,
+        include_panel=getattr(args, "panel", False),
+    )
+    _prepare_runtime_for_services(services)
+    command = _compose_profile_args(services) + ["up", "-d", "--no-deps", *services]
+    return run_compose(command, ENV_FILE)
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    check_env_for_deploy()
+    services = resolve_target_services(
+        getattr(args, "targets", []), all_modules=getattr(args, "all", False)
+    )
+    command = _compose_profile_args(services) + ["stop", *services]
+    return run_compose(command, ENV_FILE)
+
+
+def cmd_restart(args: argparse.Namespace) -> int:
+    check_env_for_deploy()
+    services = resolve_target_services(
+        getattr(args, "targets", []), all_modules=getattr(args, "all", False)
+    )
+    command = _compose_profile_args(services) + ["restart", *services]
     return run_compose(command, ENV_FILE)
 
 
@@ -251,9 +328,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_render)
     p = sub.add_parser("validate", help="Validate the generated Compose configuration")
     p.set_defaults(func=cmd_validate)
-    p = sub.add_parser("up", help="Start the stack in this project directory")
-    p.add_argument("--panel", action="store_true", help="Also start the optional 3x-ui panel profile")
+    p = sub.add_parser("up", help="Start selected Aether instances and/or the optional panel")
+    p.add_argument(
+        "targets", nargs="*", metavar="MODULE",
+        help="Aether instance ID(s) from aether/instances/, and/or 'panel'. "
+             "Without targets, starts all Aether instances (legacy behavior).",
+    )
+    p.add_argument("--all", action="store_true", help="Start every Aether instance and the panel")
+    p.add_argument(
+        "--panel", action="store_true",
+        help="Also start the panel; with no targets, starts all Aether instances too",
+    )
     p.set_defaults(func=cmd_up)
+    p = sub.add_parser("stop", help="Stop only the selected module(s); data is preserved")
+    p.add_argument("targets", nargs="*", metavar="MODULE", help="Aether instance ID(s) and/or 'panel'")
+    p.add_argument("--all", action="store_true", help="Stop every Aether instance and the panel")
+    p.set_defaults(func=cmd_stop)
+    p = sub.add_parser("restart", help="Restart only the selected module(s)")
+    p.add_argument("targets", nargs="*", metavar="MODULE", help="Aether instance ID(s) and/or 'panel'")
+    p.add_argument("--all", action="store_true", help="Restart every Aether instance and the panel")
+    p.set_defaults(func=cmd_restart)
     p = sub.add_parser("status", help="Show containers belonging to this project")
     p.set_defaults(func=cmd_status)
     p = sub.add_parser("logs", help="Follow container logs")
