@@ -25,7 +25,16 @@
 
 ## Version model
 
-`versions.policy.json` supports `latest-stable`, `pinned` and `locked`. The active lock in `versions.lock.json` always resolves to exact digest-pinned image references. `scripts/releases.py check` is read-only; `stage` writes a candidate only. Neither deploys nor restarts containers.
+`versions.policy.json` supports `latest-stable`, `pinned` and `locked`. The active lock in `versions.lock.json` always resolves to exact digest-pinned image references. `scripts/releases.py check` is read-only; `stage` writes a candidate only. `promote aether` updates only the active lockfile after all Aether instances have been tested; it does not deploy.
+
+## Operations and rollback
+
+- `scripts/operations.py health` is read-only. For Aether it checks the container and local TCP listener only; it does not establish end-to-end proxy or egress health.
+- Mutating operations require exact Compose project/service labels and the expected runtime mount sources. Containers from another Compose project or checkout are rejected.
+- Backups stop only the selected service briefly, archive its required runtime paths, and restart it if it was previously running. Manual backups can be restored only against the same image, after a safety snapshot is created. Backups are private and excluded from Git.
+- Aether updates pull a digest-pinned candidate before downtime, snapshot the selected instance's data and private env file, recreate only that service, and require its local listener to return. A failed check triggers an attempted automatic restore of the snapshot and previous image.
+- Aether instances share one component image in `versions.lock.json`. Promote only after every instance is updated. Per-instance manual rollback is allowed before promotion; after promotion, use a component-wide rollback procedure to avoid version drift.
+- 3x-ui upgrades are deliberately not enabled. Its database and certificate/ACME migration checks and an application-specific health check must be validated before enabling upgrades. Backups are supported.
 
 ## Deliberately not migrated
 

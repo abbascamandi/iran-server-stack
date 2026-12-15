@@ -13,6 +13,9 @@
 - تولید خودکار قطعهٔ JSON شامل Xray SOCKS outbound برای تمام نمونه‌های تعریف‌شدهٔ Aether
 - ابزار واردکردن فقط `AETHER_MASQUE_SNI` از پروفایل‌های پروژهٔ فعلی، بدون نمایش مقدار آن
 - قفل نسخه‌ها با digest و بررسی انتشار پایدار بدون ارتقای خودکار
+- بررسی وضعیت مستقل سرویس‌ها و listener محلی Aether
+- پشتیبان‌گیری خصوصی از داده‌های runtime یک سرویس در هر نوبت
+- ارتقای مرحله‌ای هر نمونه Aether با backup، smoke test و rollback خودکار در صورت شکست listener
 - تست‌های واحد و GitHub Actions
 
 این مخزن clean-install است؛ دیتابیس، کاربران و کلاینت‌های پنل فعلی را migrate نمی‌کند. تا وقتی روی میزبان جداگانه آزمایش نشده، آن را جایگزین `/opt/aether-xray` نکن.
@@ -134,7 +137,48 @@ python3 scripts/releases.py check
 python3 scripts/releases.py stage
 ```
 
-فایل `versions.lock.candidate.json` را روی میزبان آزمایشی بررسی و تست کن؛ این ابزار سرویس‌ها را به‌روزرسانی یا restart نمی‌کند.
+فایل `versions.lock.candidate.json` را بررسی کن؛ ساخت candidate سرویس‌ها را به‌روزرسانی یا restart نمی‌کند.
+
+### سلامت، پشتیبان‌گیری و ارتقای کنترل‌شده
+
+این فرمان‌ها را فقط روی نمونه‌ای از مخزن اجرا کن که با همین checkout و مسیرهای `runtime/` ساخته شده باشد. ابزار پیش از هر عملیات تغییردهنده، برچسب‌های Compose و مسیر volumeهای کانتینر را بررسی می‌کند؛ کانتینر متعلق به `/opt/aether-xray` یا هر پروژهٔ دیگری باید رد شود.
+
+```bash
+# بررسی فقط‌خواندنی؛ برای Aether دسترسی TCP به listener محلی را هم می‌سنجد
+python3 scripts/operations.py health
+
+# backup هر سرویس؛ سرویس برای snapshot متوقف و سپس دوباره start می‌شود
+sudo python3 scripts/operations.py backup aether-h2
+sudo python3 scripts/operations.py backup aether-psiphon
+sudo python3 scripts/operations.py backup x-ui
+# بازیابی یک backup دستی (سرویس هنگام بازیابی متوقف می‌شود)
+sudo python3 scripts/operations.py restore-backup BACKUP_ID
+
+# دریافت candidate و به‌روزرسانی هر نمونه Aether به‌صورت جداگانه
+python3 scripts/releases.py stage
+sudo python3 scripts/operations.py update-aether aether-h2
+sudo python3 scripts/operations.py update-aether aether-psiphon
+```
+
+`update-aether` فقط همان instance را تغییر می‌دهد. قبل از downtime، image قفل‌شدهٔ candidate را pull می‌کند؛ سپس سرویس را متوقف، داده و فایل env خصوصی همان نمونه را backup و فقط همان سرویس را recreate می‌کند. اگر کانتینر بالا نیاید یا TCP listener در مهلت آزمون برنگردد، تلاش می‌کند داده و image قبلی را خودکار بازیابی کند. این smoke test فقط دسترسی TCP به listener را تأیید می‌کند و سلامت انتها‌به‌انتهای تونل یا خروجی اینترنت را ثابت نمی‌کند.
+
+بعد از اینکه **تمام نمونه‌های Aether** به candidate ارتقا یافتند و جداگانه آزمایش شدند، نسخه را در lock فعال ثبت کن:
+
+```bash
+python3 scripts/releases.py promote aether
+```
+
+این فرمان با تأیید متنی، فقط `versions.lock.json` را تغییر می‌دهد؛ هیچ کانتینری را اجرا یا restart نمی‌کند. تا قبل از promote، در صورت نیاز می‌توان با شناسهٔ snapshot چاپ‌شده از عملیات update برگردشت:
+
+```bash
+sudo python3 scripts/operations.py rollback BACKUP_ID
+```
+
+Rollback تک‌نمونه‌ای عمداً پس از promote قفل مشترک Aether مسدود می‌شود؛ چون همهٔ نمونه‌ها یک نسخهٔ مشترک در lockfile دارند و rollback یک نمونه پس از promote باعث اختلاف نسخه با وضعیت declarative می‌شود. برای rollback پس از promote به رویهٔ جداگانهٔ بازگشت کل مؤلفه نیاز است.
+
+پشتیبان‌ها در `backups/` با مجوزهای محدود ذخیره و از Git حذف می‌شوند. آن‌ها را در مقصدی جداگانه و امن نیز کپی کن. `restore-backup` فقط backup دستی/ایمنی با همان image فعلی را می‌پذیرد، پیش از بازیابی یک snapshot ایمنی می‌سازد و در صورت شکست تلاش می‌کند وضعیت قبلی را برگرداند. اگر runtime شامل symlink باشد، backup برای جلوگیری از دنبال‌کردن مسیرهای نامطمئن متوقف می‌شود.
+
+**ارتقای 3x-ui هنوز توسط این مدیر فعال نشده است.** عملیات `backup x-ui` پشتیبان‌گیری متوقف‌شده از دیتابیس، وضعیت ACME و گواهی‌ها را فراهم می‌کند؛ اما اجرای نسخهٔ جدید پنل فعلاً مسدود است تا آزمون migration دیتابیس و health check اختصاصی پنل جداگانه طراحی شود. `promote x-ui` نیز در این مرحله پشتیبانی نمی‌شود.
 
 ## مرز داده‌های محرمانه
 
@@ -145,4 +189,4 @@ python3 scripts/releases.py stage
 - گواهی خصوصی، وضعیت حساب ACME و backupها
 - ایمیل‌ها و اطلاعات کاربران/کلاینت‌ها
 
-پیش از commit همیشه `git status --short` را بررسی کن. این پروژه در حال حاضر ارتقای خودکار production، snapshot یا rollback خودکار ارائه نمی‌کند.
+پیش از commit همیشه `git status --short` را بررسی کن. هیچ قابلیت update به‌صورت خودکار اجرا نمی‌شود و هر عملیات تغییردهنده نیازمند فرمان صریح و تأیید است.

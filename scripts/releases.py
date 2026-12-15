@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Check stable GitHub releases and stage digest-pinned image candidates.
+"""Check stable releases, stage image candidates, and explicitly promote tested locks.
 
-This script is deliberately non-deploying: it never restarts containers and never
-rewrites versions.lock.json. A candidate must be reviewed and tested separately.
+`check` is read-only, `stage` writes only a candidate, and `promote aether` changes
+only the lockfile after verifying every declared Aether instance is running that digest.
+No command deploys or restarts containers.
 """
 from __future__ import annotations
 
@@ -11,6 +12,9 @@ import json
 import re
 import subprocess
 import sys
+import os
+import socket
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -106,14 +110,164 @@ def collect(mode: str, dry_only_locked: bool = False) -> dict[str, Any]:
     return candidate
 
 
+
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def verify_aether_instances_deployed(candidate_image: str) -> None:
+    """Require every declared Aether instance to run the candidate from this checkout."""
+    instance_files = sorted((ROOT / "aether" / "instances").glob("*.json"))
+    if not instance_files:
+        raise ReleaseError("No Aether instance manifests found; refusing to promote")
+    for manifest_path in instance_files:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ReleaseError(f"Could not read Aether manifest {manifest_path.name}: {exc}") from exc
+        instance_id = manifest.get("id")
+        if not isinstance(instance_id, str) or manifest_path.stem != instance_id:
+            raise ReleaseError(f"Invalid Aether manifest: {manifest_path.name}")
+        service = f"aether-{instance_id}"
+        try:
+            result = subprocess.run(
+                ["docker", "inspect", service], capture_output=True, text=True, check=False, timeout=20
+            )
+        except FileNotFoundError as exc:
+            raise ReleaseError("Docker CLI is required to verify deployed Aether instances") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ReleaseError(f"Timed out inspecting {service}") from exc
+        if result.returncode != 0:
+            raise ReleaseError(f"{service} is missing; every Aether instance must be updated before promote")
+        try:
+            container = json.loads(result.stdout)[0]
+        except (json.JSONDecodeError, IndexError, TypeError) as exc:
+            raise ReleaseError(f"Invalid Docker inspect result for {service}") from exc
+        labels = (container.get("Config") or {}).get("Labels") or {}
+        if labels.get("com.docker.compose.project") != "iran-server-stack" or labels.get("com.docker.compose.service") != service:
+            raise ReleaseError(f"{service} is not owned by this iran-server-stack Compose project")
+        if (container.get("Config") or {}).get("Image") != candidate_image:
+            raise ReleaseError(f"{service} is not running the candidate image")
+        if not (container.get("State") or {}).get("Running"):
+            raise ReleaseError(f"{service} is not running")
+        expected_mount = os.path.realpath(ROOT / "runtime" / "aether" / instance_id)
+        actual_mounts = {
+            (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+            for mount in (container.get("Mounts") or [])
+            if mount.get("Source")
+        }
+        if (expected_mount, "/data") not in actual_mounts:
+            raise ReleaseError(f"{service} runtime mount does not match this checkout")
+        unexpected_binds = {
+            (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+            for mount in (container.get("Mounts") or [])
+            if mount.get("Type") == "bind"
+        } - {(expected_mount, "/data")}
+        if unexpected_binds:
+            raise ReleaseError(f"{service} has unexpected host bind mounts")
+        port = manifest.get("host_port")
+        container_port = manifest.get("container_port")
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+            raise ReleaseError(f"Invalid host_port in {manifest_path.name}")
+        if not isinstance(container_port, int) or isinstance(container_port, bool) or not 1 <= container_port <= 65535:
+            raise ReleaseError(f"Invalid container_port in {manifest_path.name}")
+        published_ports = (container.get("NetworkSettings") or {}).get("Ports") or {}
+        bindings = published_ports.get(f"{container_port}/tcp") or []
+        actual_bindings = {(binding.get("HostIp"), binding.get("HostPort")) for binding in bindings}
+        if actual_bindings != {("127.0.0.1", str(port))}:
+            raise ReleaseError(f"{service} does not publish TCP {container_port} only on 127.0.0.1:{port}")
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=2.0):
+                pass
+        except OSError as exc:
+            raise ReleaseError(f"{service} TCP listener 127.0.0.1:{port} is not reachable") from exc
+
+
+def promote_candidate(component: str) -> None:
+    """Promote one reviewed candidate into the active lockfile; never deploy."""
+    if component != "aether":
+        raise ReleaseError("Only Aether can be promoted by this stage; 3x-ui upgrades remain gated")
+    candidate = read_json(CANDIDATE_FILE)
+    current = read_json(LOCK_FILE)
+    candidate_item = (candidate.get("components") or {}).get(component)
+    current_item = (current.get("components") or {}).get(component)
+    if not isinstance(candidate_item, dict) or not isinstance(current_item, dict):
+        raise ReleaseError(f"Candidate or active lock is missing {component}")
+    repository = current_item.get("repository")
+    digest = candidate_item.get("digest")
+    if candidate_item.get("repository") != repository or not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
+        raise ReleaseError("Candidate repository or digest does not match the active lock")
+    expected_image = f"{repository}@{digest}"
+    if candidate_item.get("image") != expected_image:
+        raise ReleaseError("Candidate image does not match its repository and digest")
+    version = candidate_item.get("version")
+    release_url = candidate_item.get("release_url")
+    policy = read_json(POLICY_FILE)
+    upstream_repo = (policy.get(component) or {}).get("github_repo")
+    expected_release_prefix = f"https://github.com/{upstream_repo}/releases/"
+    if (
+        not isinstance(version, str)
+        or not version
+        or not isinstance(upstream_repo, str)
+        or not isinstance(release_url, str)
+        or not release_url.startswith(expected_release_prefix)
+    ):
+        raise ReleaseError("Candidate version or release URL is invalid for the configured upstream")
+    if current_item.get("image") == expected_image:
+        print(f"{component} is already at {version}; lockfile unchanged")
+        return
+
+    verify_aether_instances_deployed(expected_image)
+    phrase = f"PROMOTE {component}"
+    try:
+        entered = input(f"This changes versions.lock.json only; it does not deploy. Type exactly '{phrase}': ").strip()
+    except EOFError as exc:
+        raise ReleaseError("Interactive confirmation required") from exc
+    if entered != phrase:
+        raise ReleaseError("Confirmation did not match; lockfile unchanged")
+
+    current["components"][component] = {
+        "repository": repository,
+        "version": version,
+        "digest": digest,
+        "image": expected_image,
+        "release_url": release_url,
+    }
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(prefix="versions.lock.", suffix=".tmp", dir=LOCK_FILE.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(current, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary_name, 0o644)
+        os.replace(temporary_name, LOCK_FILE)
+    finally:
+        if os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+    print(f"Promoted {component} {version} in versions.lock.json.")
+    print("No containers were started, stopped, pulled, or changed.")
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check upstream stable releases and stage digest-pinned image locks")
-    parser.add_argument("command", choices=("check", "stage"))
+    parser.add_argument("command", choices=("check", "stage", "promote"))
+    parser.add_argument("component", nargs="?", choices=("aether",))
     args = parser.parse_args()
     try:
+        if args.command == "promote":
+            if not args.component:
+                raise ReleaseError("promote requires the component: aether")
+            promote_candidate(args.component)
+            return 0
+        if args.component:
+            raise ReleaseError("component is only valid with the promote command")
         candidate = collect(args.command)
         if args.command == "stage":
             CANDIDATE_FILE.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
+            try:
+                os.chmod(CANDIDATE_FILE, 0o600)
+            except OSError:
+                pass
             print(f"Wrote {CANDIDATE_FILE.relative_to(ROOT)}. It has NOT been applied or deployed.")
         else:
             print("Read-only check complete; no files or containers were changed.")
