@@ -300,6 +300,7 @@ class OperationsTests(unittest.TestCase):
         previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
         current = {"Config": {"Image": failed_image}, "State": {"Running": False}}
         with patch.object(operations, "run_compose"), \
+              patch.object(operations, "ensure_image_available"), \
              patch.object(operations, "_ensure_stopped", return_value=current), \
              patch.object(operations, "create_snapshot", return_value={"backup_id": "safety-id"}) as snapshot, \
              patch.object(operations, "restore_snapshot") as restore, \
@@ -331,6 +332,7 @@ class OperationsTests(unittest.TestCase):
              patch.object(operations, "env_file_for", return_value=env_file), \
              patch.object(operations, "confirm"), \
              patch.object(operations, "run_compose"), \
+              patch.object(operations, "ensure_image_available"), \
              patch.object(operations, "_ensure_stopped"), \
              patch.object(operations, "create_snapshot", return_value={"backup_id": "safety-id"}) as snapshot, \
              patch.object(operations, "restore_snapshot") as restore, \
@@ -364,7 +366,7 @@ class OperationsTests(unittest.TestCase):
                 "reason": "pre-update",
                 "image": previous_image,
                 "updated_image": candidate,
-                "update_result": "updated",
+                "update_result": "updated-egress-unverified",
                 "previous_lock": previous_lock,
             }
         containers = {
@@ -386,6 +388,7 @@ class OperationsTests(unittest.TestCase):
              patch.object(operations, "env_file_for", return_value=env_file), \
              patch.object(operations, "confirm"), \
              patch.object(operations, "run_compose"), \
+              patch.object(operations, "ensure_image_available"), \
              patch.object(operations, "_ensure_stopped"), \
              patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \
              patch.object(operations, "_start_with_image") as start, \
@@ -443,6 +446,7 @@ class OperationsTests(unittest.TestCase):
              patch.object(operations, "env_file_for", return_value=Path("/tmp/.env")), \
              patch.object(operations, "confirm"), \
              patch.object(operations, "run_compose"), \
+              patch.object(operations, "ensure_image_available"), \
              patch.object(operations, "_ensure_stopped"), \
              patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \
              patch.object(operations, "_start_with_image"), \

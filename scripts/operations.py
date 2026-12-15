@@ -42,6 +42,11 @@ class OperationsError(Exception):
     pass
 
 
+class EgressUnverifiedError(OperationsError):
+    """External egress could not be verified because of a transient network failure."""
+
+
+
 def service_names() -> list[str]:
     return sorted(stack.compose_document()["services"].keys())
 
@@ -252,6 +257,7 @@ CLOUDFLARE_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 TRACE_STATUS_MARKER = "__IRAN_SERVER_STACK_HTTP_STATUS__="
 
 
+
 def instance_expected_warp(service: str) -> str:
     instance_id = _service_id(service)
     for item in stack.load_instances():
@@ -274,27 +280,26 @@ def parse_cloudflare_trace(body: str) -> dict[str, str]:
     return fields
 
 
-def socks5_egress_check(
+def _socks5_egress_check_once(
     port: int,
     expected_warp: str,
     *,
     timeout: int = 30,
 ) -> tuple[bool, str]:
-    """Verify HTTPS egress through a local SOCKS5 listener using Cloudflare trace."""
+    """Perform one HTTPS egress probe through a local SOCKS5 listener."""
     if expected_warp not in ("on", "off"):
         return False, "invalid expected WARP state in instance manifest"
     curl = shutil.which("curl")
     if not curl:
         return False, "curl is not installed; install prerequisites before using the egress health check"
-
     command = [
         curl,
-        "--disable",  # Ignore any per-user curl configuration.
+        "--disable",
         "--fail",
         "--silent",
         "--show-error",
         "--max-time", str(timeout),
-        "--connect-timeout", "10",
+        "--connect-timeout", str(min(15, timeout)),
         "--noproxy", "",
         "--proxy", f"socks5h://127.0.0.1:{port}",
         "--proto", "=https",
@@ -313,7 +318,6 @@ def socks5_egress_check(
         return False, f"SOCKS5 HTTPS egress timed out after {timeout} seconds"
     except OSError as exc:
         return False, f"could not execute curl: {exc}"
-
     output = result.stdout or ""
     status_pattern = re.compile(rf"(?m)^{re.escape(TRACE_STATUS_MARKER)}([0-9]{{3}})\s*$")
     status_match = status_pattern.search(output)
@@ -325,7 +329,6 @@ def socks5_egress_check(
         return False, "Cloudflare trace response did not include an HTTP status marker"
     if status_match.group(1) != "200":
         return False, f"Cloudflare trace returned HTTP {status_match.group(1)}, expected 200"
-
     fields = parse_cloudflare_trace(output[:status_match.start()])
     observed_warp = fields.get("warp")
     if observed_warp not in ("on", "off"):
@@ -337,11 +340,51 @@ def socks5_egress_check(
             f"SOCKS5 request reached Cloudflare, but warp={observed_warp}; "
             f"this instance expects warp={expected_warp}"
         )
-
     details = ["HTTPS egress verified", f"warp={observed_warp}", f"loc={fields['loc']}"]
     if fields.get("colo"):
         details.append(f"colo={fields['colo']}")
     return True, "; ".join(details)
+
+
+def _is_transient_egress_failure(detail: str) -> bool:
+    """Return True only for transport errors/temporary HTTP responses worth retrying."""
+    lowered = detail.lower()
+    if "timed out" in lowered or "temporarily unavailable" in lowered:
+        return True
+    if re.search(r"curl failed with exit code (?:5|6|7|18|28|35|52|55|56|92)\b", detail):
+        return True
+    if re.search(r"Cloudflare trace returned HTTP (?:408|425|429|500|502|503|504)\b", detail):
+        return True
+    if re.search(r"returned error: (?:408|425|429|500|502|503|504)\b", detail, re.I):
+        return True
+    return False
+
+
+def socks5_egress_check(
+    port: int,
+    expected_warp: str,
+    *,
+    timeout: int = 30,
+    attempts: int = 2,
+    retry_delay: float = 2.0,
+) -> tuple[bool, str]:
+    """Verify HTTPS egress, retrying transient network failures without hiding configuration errors."""
+    if attempts < 1:
+        return False, "egress check attempts must be at least one"
+    last_detail = "no egress check was attempted"
+    for attempt in range(1, attempts + 1):
+        healthy, detail = _socks5_egress_check_once(port, expected_warp, timeout=timeout)
+        if healthy:
+            if attempt > 1:
+                detail += f" (passed on attempt {attempt}/{attempts})"
+            return True, detail
+        last_detail = detail
+        if attempt >= attempts or not _is_transient_egress_failure(detail):
+            break
+        time.sleep(max(0.0, retry_delay) * attempt)
+    if attempts > 1:
+        last_detail += f" (attempts={attempt}/{attempts})"
+    return False, last_detail
 
 
 def verify_aether_egress(service: str, *, timeout: int = 30) -> tuple[bool, str]:
@@ -353,7 +396,12 @@ def verify_aether_egress(service: str, *, timeout: int = 30) -> tuple[bool, str]
 def _require_aether_egress(service: str) -> None:
     healthy, detail = verify_aether_egress(service)
     if not healthy:
-        raise OperationsError(f"{service} failed its SOCKS5 egress check: {detail}")
+        message = f"{service} failed its SOCKS5 egress check: {detail}"
+        if _is_transient_egress_failure(detail):
+            raise EgressUnverifiedError(
+                f"{service} external egress is unverified because of a transient network failure: {detail}"
+            )
+        raise OperationsError(message)
 
 
 def health_one(service: str) -> bool:
@@ -385,7 +433,10 @@ def health_one(service: str) -> bool:
             return False
         healthy, detail = verify_aether_egress(service)
         if not healthy:
-            print(f"{service}: DEGRADED; TCP listener reachable, but {detail}")
+            if _is_transient_egress_failure(detail):
+                print(f"{service}: EGRESS UNVERIFIED; TCP listener reachable, but the external network check failed transiently: {detail}")
+            else:
+                print(f"{service}: DEGRADED; TCP listener reachable, but {detail}")
             return False
         suffix = f"127.0.0.1:{port}; {detail}"
     else:
@@ -761,6 +812,29 @@ def _verify_aether_image_matches_lock(
     return actual
 
 
+def ensure_image_available(image: str) -> None:
+    """Require an exact image reference to exist locally; never pull during rollback."""
+    try:
+        result = subprocess.run(
+            ["docker", "image", "inspect", image],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except FileNotFoundError as exc:
+        raise OperationsError("Docker CLI not found; cannot verify the cached rollback image") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise OperationsError("Timed out checking the locally cached rollback image") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "image not found").strip().splitlines()
+        suffix = f": {detail[-1][:180]}" if detail else ""
+        raise OperationsError(
+            f"Rollback image is not present in the local Docker image cache{suffix}. "
+            "No service was stopped; restore the image before retrying rollback."
+        )
+
+
 def _start_with_image(service: str, image: str, env_file: Path) -> None:
     with image_override(service, image) as override:
         run_compose(
@@ -792,13 +866,13 @@ def _ensure_stopped(service: str, env_file: Path) -> dict[str, Any] | None:
 
 
 def _verify_started_aether(service: str) -> None:
+    """Verify local recovery only; external egress is checked separately and may be offline."""
     container = inspect_container(service)
     if not _container_running(container):
         raise OperationsError(f"{service} did not return to the running state")
     port = _instance_host_port(service)
     if not wait_for_tcp(port):
         raise OperationsError(f"{service} listener 127.0.0.1:{port} did not recover")
-    _require_aether_egress(service)
 
 
 def _recover_from_safety_snapshot(
@@ -814,9 +888,8 @@ def _recover_from_safety_snapshot(
 
 
 def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: Path) -> str:
-    """Restore the old image/data, retaining a safety snapshot of the failed update state."""
-    with image_override(service, previous_image) as override:
-        run_compose(service, ["pull", service], env_file, override)
+    """Restore the old image/data using its local cached image; no network dependency."""
+    ensure_image_available(previous_image)
     current = _ensure_stopped(service, env_file)
     current_image = ((current or {}).get("Config") or {}).get("Image")
     if not isinstance(current_image, str):
@@ -915,9 +988,7 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
             if not _container_running(restored_container):
                 raise OperationsError("Service did not reach the running state after restore")
             if service.startswith("aether-"):
-                if not wait_for_tcp(_instance_host_port(service)):
-                    raise OperationsError("Aether listener did not recover after restore")
-                _require_aether_egress(service)
+                _verify_started_aether(service)
     except Exception as restore_error:
         print(f"Restore failed: {restore_error}", file=sys.stderr)
         try:
@@ -934,9 +1005,7 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
                 if not _container_running(recovered):
                     raise OperationsError("Safety snapshot restored but service did not return to running")
                 if service.startswith("aether-"):
-                    if not wait_for_tcp(_instance_host_port(service)):
-                        raise OperationsError("Safety snapshot restored but Aether listener did not return")
-                    _require_aether_egress(service)
+                    _verify_started_aether(service)
         except Exception as recovery_error:
             print(f"SAFETY RESTORE ALSO FAILED: {recovery_error}", file=sys.stderr)
             print(f"Preserve both backups: requested={args.backup_id}, safety={safety['backup_id']}", file=sys.stderr)
@@ -1003,6 +1072,29 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
             if not wait_for_tcp(port):
                 raise OperationsError(f"Updated listener 127.0.0.1:{port} did not become reachable")
             _require_aether_egress(service)
+        except EgressUnverifiedError as update_error:
+            # The candidate is running and its local listener passed. A transient
+            # external network failure is inconclusive, not proof the candidate is bad.
+            # Keep it running, retain the pre-update snapshot, and require a later
+            # successful egress check before promotion.
+            backup["update_result"] = "updated-egress-unverified"
+            backup["updated_image"] = new_image
+            backup["updated_version"] = new_version
+            backup["egress_verification"] = "inconclusive"
+            backup["egress_verification_detail"] = str(update_error)[:500]
+            write_metadata(BACKUP_DIR / f"{backup_id}.json", backup)
+            print(
+                f"Candidate {new_version} is running and its local listener is reachable, "
+                "but external egress could not be verified due to a transient network failure.",
+                file=sys.stderr,
+            )
+            print("No automatic rollback was performed. The pre-update backup is retained.", file=sys.stderr)
+            print(f"Pre-update backup: {backup_id}", file=sys.stderr)
+            raise OperationsError(
+                f"{service} was deployed as {new_version}, but egress verification is INCONCLUSIVE. "
+                f"The candidate remains running; retry health verification when the network recovers. "
+                f"Manual rollback remains available with backup {backup_id}."
+            ) from update_error
         except Exception as update_error:
             print(f"Update failed: {update_error}", file=sys.stderr)
             try:
@@ -1053,10 +1145,9 @@ def cmd_rollback(args: argparse.Namespace) -> int:
             "The shared Aether lock has already changed. Per-instance rollback is blocked; "
             "use rollback-release with the pre-update backup IDs for every updated Aether instance."
         )
+    ensure_image_available(previous_image)
     confirm(f"ROLLBACK {args.backup_id}", args.yes)
     current_image = metadata["updated_image"]
-    with image_override(service, previous_image) as override:
-        run_compose(service, ["pull", service], env_file, override)
     _ensure_stopped(service, env_file)
     try:
         safety = create_snapshot(service, current_image, "pre-rollback")
@@ -1100,7 +1191,7 @@ def cmd_rollback_release(args: argparse.Namespace) -> int:
             raise OperationsError(f"Backup {backup_id} is not an Aether update snapshot")
         if service in backups_by_service:
             raise OperationsError(f"More than one backup was supplied for {service}")
-        if metadata.get("reason") != "pre-update" or metadata.get("update_result") != "updated":
+        if metadata.get("reason") != "pre-update" or metadata.get("update_result") not in ("updated", "updated-egress-unverified"):
             raise OperationsError(f"Backup {backup_id} is not a completed, not-yet-rolled-back update")
         updated_image = metadata.get("updated_image")
         previous_image = metadata.get("image")
@@ -1147,7 +1238,6 @@ def cmd_rollback_release(args: argparse.Namespace) -> int:
                 raise OperationsError(f"Missing update backup for candidate-running instance {service}")
             if not tcp_listener_open(_instance_host_port(service)):
                 raise OperationsError(f"{service} listener is unreachable; refusing release rollback")
-            _require_aether_egress(service)
             updated_services.append(service)
             env_files[service] = env_file_for(service)
         elif running_image == previous_ref:
@@ -1167,11 +1257,9 @@ def cmd_rollback_release(args: argparse.Namespace) -> int:
 
     confirm("ROLLBACK AETHER RELEASE", args.yes)
 
-    # Pull the previous image for every affected service before taking any
-    # service down. This keeps image availability failures out of the outage.
-    for service in updated_services:
-        with image_override(service, previous_ref) as override:
-            run_compose(service, ["pull", service], env_files[service], override)
+    # Verify every previous image is already cached before taking any service down.
+    # Rollback must not depend on a working Internet connection.
+    ensure_image_available(previous_ref)
 
     # First create and validate a recovery snapshot for every candidate instance,
     # restarting each one before moving to the next. No old data is restored yet.
