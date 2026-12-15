@@ -1,0 +1,12 @@
+{
+  "aether": {
+    "mode": "latest-stable",
+    "github_repo": "CluvexStudio/Aether",
+    "image_repository": "ghcr.io/cluvexstudio/aether"
+  },
+  "x-ui": {
+    "mode": "latest-stable",
+    "github_repo": "MHSanaei/3x-ui",
+    "image_repository": "ghcr.io/mhsanaei/3x-ui"
+  }
+}

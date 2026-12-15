@@ -1,0 +1,16 @@
+{
+  "id": "h2",
+  "description": "Aether MASQUE over HTTP/2",
+  "host_port": 1819,
+  "container_port": 1819,
+  "environment": {
+    "AETHER_PROTOCOL": "masque",
+    "AETHER_SCAN": "balanced",
+    "AETHER_MASQUE_HTTP2": "1",
+    "AETHER_QUICK_RECONNECT": "1",
+    "AETHER_IP": "4",
+    "AETHER_NOIZE": "firewall",
+    "AETHER_SOCKS": "0.0.0.0:1819",
+    "AETHER_CONFIG": "/data/aether.toml"
+  }
+}

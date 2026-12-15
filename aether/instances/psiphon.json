@@ -1,0 +1,21 @@
+{
+  "id": "psiphon",
+  "description": "Aether MASQUE with the separate Psiphon listener",
+  "host_port": 1821,
+  "container_port": 1821,
+  "environment": {
+    "AETHER_PROTOCOL": "masque",
+    "AETHER_MASQUE_HTTP2": "1",
+    "AETHER_IP": "4",
+    "AETHER_NOIZE": "firewall",
+    "AETHER_QUICK_RECONNECT": "1",
+    "AETHER_TLS_VERIFY": "1",
+    "AETHER_PSIPHON": "1",
+    "AETHER_PSIPHON_MODE": "auto",
+    "AETHER_PSIPHON_REGION": "US",
+    "AETHER_PSIPHON_BIND": "0.0.0.0:1821",
+    "AETHER_PSIPHON_DIR": "/data/psiphon",
+    "AETHER_SOCKS": "127.0.0.1:1819",
+    "AETHER_CONFIG": "/data/aether.toml"
+  }
+}

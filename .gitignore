@@ -1,0 +1,54 @@
+# Runtime state and generated files
+/runtime/
+/.generated/
+/backups/
+/data/
+/secrets/
+/certificates/private/
+/versions.lock.candidate.json
+
+# Environment files: keep only the safe template
+.env
+.env.*
+!.env.example
+
+# Databases, state, credentials and certificates
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.log
+*warp*
+*identity*
+aether.toml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Private runtime and server data
+/.env
+/.env.*
+!/.env.example
+/runtime/
+/data/
+/backups/
+/secrets/
+/certificates/
+/.generated/
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+pycache/
+*.py[cod]

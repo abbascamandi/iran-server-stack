@@ -1,0 +1,7 @@
+[
+  {
+    "type": "field",
+    "user": ["REPLACE_WITH_CLIENT_EMAIL"],
+    "outboundTag": "aether-psiphon"
+  }
+]
