@@ -92,6 +92,11 @@ def load_instances() -> list[dict[str, Any]]:
                 raise StackError(f"{path.name}: environment value for {key} must be a string")
         if "AETHER_SOCKS" not in env:
             raise StackError(f"{path.name}: AETHER_SOCKS is required")
+        healthcheck = item.get("healthcheck")
+        if not isinstance(healthcheck, dict) or healthcheck.get("type") != "cloudflare-trace":
+            raise StackError(f"{path.name}: healthcheck.type must be 'cloudflare-trace'")
+        if healthcheck.get("expected_warp") not in ("on", "off"):
+            raise StackError(f"{path.name}: healthcheck.expected_warp must be 'on' or 'off'")
         item["_source"] = path.name
         instances.append(item)
     return instances

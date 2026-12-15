@@ -45,3 +45,11 @@ There is no independent `cloudflared` service in the audited server. Aether's WA
 ## Deployment caution
 
 This is a clean-install baseline. Do not deploy it over the current `/opt/aether-xray` project. Verify on a separate host or with different project/container names and unused ports first.
+
+## Aether health validation
+
+- Each instance explicitly declares a Cloudflare trace health-check contract in its manifest. The H2 instance expects `warp=on`; the Psiphon listener expects `warp=off`.
+- `python3 scripts/operations.py health` checks container ownership/state, the loopback TCP listener, then sends an HTTPS request through `socks5h://127.0.0.1:<port>` to Cloudflare's trace endpoint. It requires HTTP 200 and the expected `warp` field.
+- This confirms SOCKS5 HTTPS egress and the observed Cloudflare WARP state. For the Psiphon instance, `warp=off` and an exit location are useful end-to-end signals but are not a standalone proof of every internal Psiphon transport stage; inspect application logs when diagnosing transport issues.
+- Aether update, restore, and rollback smoke tests use the same SOCKS5 egress validation after the listener returns; a TCP-open listener alone is no longer considered sufficient.
+- The check requires `curl`, installed by the prerequisite bootstrap. It performs a read-only outbound HTTPS request and does not modify container state.

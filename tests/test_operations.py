@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -167,6 +168,57 @@ class OperationsTests(unittest.TestCase):
                     handle.write(b"tamper")
                 with self.assertRaises(operations.OperationsError):
                     operations.load_backup(metadata["backup_id"])
+
+    def _run_mocked_trace(self, body, expected_warp, *, returncode=0, stderr="", status="200"):
+        output = body + f"\n{operations.TRACE_STATUS_MARKER}{status}\n"
+        with patch.object(operations.shutil, "which", return_value="/usr/bin/curl"), \
+             patch.object(operations.subprocess, "run", return_value=SimpleNamespace(
+                 returncode=returncode, stdout=output, stderr=stderr
+             )) as run:
+            result = operations.socks5_egress_check(1819, expected_warp)
+        return result, run
+
+    def test_socks5_egress_accepts_h2_warp_on(self):
+        result, run = self._run_mocked_trace(
+            "fl=abc\nhttp=http/2\ntls=TLSv1.3\nloc=IR\ncolo=FRA\nwarp=on",
+            "on",
+        )
+        self.assertTrue(result[0], result[1])
+        self.assertIn("warp=on", result[1])
+        command = run.call_args.args[0]
+        self.assertIn("socks5h://127.0.0.1:1819", command)
+        self.assertIn("--noproxy", command)
+
+    def test_socks5_egress_accepts_psiphon_warp_off(self):
+        result, _ = self._run_mocked_trace(
+            "http=http/2\ntls=TLSv1.3\nloc=US\ncolo=EWR\nwarp=off",
+            "off",
+        )
+        self.assertTrue(result[0], result[1])
+        self.assertIn("loc=US", result[1])
+
+    def test_socks5_egress_rejects_unexpected_warp_state(self):
+        result, _ = self._run_mocked_trace("loc=US\ncolo=EWR\nwarp=off", "on")
+        self.assertFalse(result[0])
+        self.assertIn("expects warp=on", result[1])
+
+    def test_socks5_egress_rejects_non_200_response(self):
+        result, _ = self._run_mocked_trace(
+            "loc=IR\ncolo=FRA\nwarp=on", "on", status="503"
+        )
+        self.assertFalse(result[0])
+        self.assertIn("HTTP 503", result[1])
+
+    def test_socks5_egress_rejects_malformed_trace(self):
+        result, _ = self._run_mocked_trace("loc=US\ncolo=EWR", "off")
+        self.assertFalse(result[0])
+        self.assertIn("warp=on/off", result[1])
+
+    def test_socks5_egress_reports_missing_curl(self):
+        with patch.object(operations.shutil, "which", return_value=None):
+            result = operations.socks5_egress_check(1819, "on")
+        self.assertFalse(result[0])
+        self.assertIn("curl is not installed", result[1])
 
     def test_candidate_image_must_match_repo_and_digest(self):
         with tempfile.TemporaryDirectory() as temp_dir:

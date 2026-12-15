@@ -12,5 +12,9 @@
     "AETHER_NOIZE": "firewall",
     "AETHER_SOCKS": "0.0.0.0:1819",
     "AETHER_CONFIG": "/data/aether.toml"
+  },
+  "healthcheck": {
+    "type": "cloudflare-trace",
+    "expected_warp": "on"
   }
 }

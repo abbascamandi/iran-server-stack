@@ -248,6 +248,114 @@ def wait_for_tcp(port: int, timeout: float = 40.0) -> bool:
     return False
 
 
+CLOUDFLARE_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+TRACE_STATUS_MARKER = "__IRAN_SERVER_STACK_HTTP_STATUS__="
+
+
+def instance_expected_warp(service: str) -> str:
+    instance_id = _service_id(service)
+    for item in stack.load_instances():
+        if item["id"] == instance_id:
+            value = (item.get("healthcheck") or {}).get("expected_warp")
+            if value not in ("on", "off"):
+                raise OperationsError(f"{service} has no valid healthcheck.expected_warp in its manifest")
+            return value
+    raise OperationsError(f"No instance manifest found for {service}")
+
+
+def parse_cloudflare_trace(body: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in body.splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if re.fullmatch(r"[a-z_]+", key):
+            fields[key] = value.strip()
+    return fields
+
+
+def socks5_egress_check(
+    port: int,
+    expected_warp: str,
+    *,
+    timeout: int = 30,
+) -> tuple[bool, str]:
+    """Verify HTTPS egress through a local SOCKS5 listener using Cloudflare trace."""
+    if expected_warp not in ("on", "off"):
+        return False, "invalid expected WARP state in instance manifest"
+    curl = shutil.which("curl")
+    if not curl:
+        return False, "curl is not installed; install prerequisites before using the egress health check"
+
+    command = [
+        curl,
+        "--disable",  # Ignore any per-user curl configuration.
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--max-time", str(timeout),
+        "--connect-timeout", "10",
+        "--noproxy", "",
+        "--proxy", f"socks5h://127.0.0.1:{port}",
+        "--proto", "=https",
+        "--write-out", f"\n{TRACE_STATUS_MARKER}%{{http_code}}\n",
+        CLOUDFLARE_TRACE_URL,
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout + 5,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"SOCKS5 HTTPS egress timed out after {timeout} seconds"
+    except OSError as exc:
+        return False, f"could not execute curl: {exc}"
+
+    output = result.stdout or ""
+    status_pattern = re.compile(rf"(?m)^{re.escape(TRACE_STATUS_MARKER)}([0-9]{{3}})\s*$")
+    status_match = status_pattern.search(output)
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()
+        suffix = f": {detail[-1][:180]}" if detail else ""
+        return False, f"curl failed with exit code {result.returncode}{suffix}"
+    if not status_match:
+        return False, "Cloudflare trace response did not include an HTTP status marker"
+    if status_match.group(1) != "200":
+        return False, f"Cloudflare trace returned HTTP {status_match.group(1)}, expected 200"
+
+    fields = parse_cloudflare_trace(output[:status_match.start()])
+    observed_warp = fields.get("warp")
+    if observed_warp not in ("on", "off"):
+        return False, "Cloudflare trace response is missing a valid warp=on/off field"
+    if not fields.get("loc"):
+        return False, "Cloudflare trace response is missing the loc field"
+    if observed_warp != expected_warp:
+        return False, (
+            f"SOCKS5 request reached Cloudflare, but warp={observed_warp}; "
+            f"this instance expects warp={expected_warp}"
+        )
+
+    details = ["HTTPS egress verified", f"warp={observed_warp}", f"loc={fields['loc']}"]
+    if fields.get("colo"):
+        details.append(f"colo={fields['colo']}")
+    return True, "; ".join(details)
+
+
+def verify_aether_egress(service: str, *, timeout: int = 30) -> tuple[bool, str]:
+    port = _instance_host_port(service)
+    expected_warp = instance_expected_warp(service)
+    return socks5_egress_check(port, expected_warp, timeout=timeout)
+
+
+def _require_aether_egress(service: str) -> None:
+    healthy, detail = verify_aether_egress(service)
+    if not healthy:
+        raise OperationsError(f"{service} failed its SOCKS5 egress check: {detail}")
+
+
 def health_one(service: str) -> bool:
     try:
         container = inspect_container_optional(service)
@@ -275,14 +383,18 @@ def health_one(service: str) -> bool:
         if not tcp_listener_open(port):
             print(f"{service}: RUNNING, but TCP listener 127.0.0.1:{port} is not reachable")
             return False
-        suffix = f"TCP listener reachable on 127.0.0.1:{port}; end-to-end proxy/egress is not verified"
+        healthy, detail = verify_aether_egress(service)
+        if not healthy:
+            print(f"{service}: DEGRADED; TCP listener reachable, but {detail}")
+            return False
+        suffix = f"127.0.0.1:{port}; {detail}"
     else:
         suffix = "container running; no Docker healthcheck or fixed panel health endpoint is configured"
     if health_status:
         suffix += f"; Docker health={health_status}"
     else:
         suffix += "; Docker healthcheck=absent"
-    print(f"{service}: RUNNING; {suffix}")
+    print(f"{service}: HEALTHY; {suffix}")
     return True
 
 
@@ -611,6 +723,7 @@ def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: 
     port = _instance_host_port(service)
     if not wait_for_tcp(port):
         raise OperationsError(f"Previous version was restored, but listener 127.0.0.1:{port} did not recover")
+    _require_aether_egress(service)
 
 
 def cmd_backup(args: argparse.Namespace) -> int:
@@ -682,8 +795,10 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
             restored_container = inspect_container(service)
             if not _container_running(restored_container):
                 raise OperationsError("Service did not reach the running state after restore")
-            if service.startswith("aether-") and not wait_for_tcp(_instance_host_port(service)):
-                raise OperationsError("Aether listener did not recover after restore")
+            if service.startswith("aether-"):
+                if not wait_for_tcp(_instance_host_port(service)):
+                    raise OperationsError("Aether listener did not recover after restore")
+                _require_aether_egress(service)
     except Exception as restore_error:
         print(f"Restore failed: {restore_error}", file=sys.stderr)
         try:
@@ -699,8 +814,10 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
                 recovered = inspect_container(service)
                 if not _container_running(recovered):
                     raise OperationsError("Safety snapshot restored but service did not return to running")
-                if service.startswith("aether-") and not wait_for_tcp(_instance_host_port(service)):
-                    raise OperationsError("Safety snapshot restored but Aether listener did not return")
+                if service.startswith("aether-"):
+                    if not wait_for_tcp(_instance_host_port(service)):
+                        raise OperationsError("Safety snapshot restored but Aether listener did not return")
+                    _require_aether_egress(service)
         except Exception as recovery_error:
             print(f"SAFETY RESTORE ALSO FAILED: {recovery_error}", file=sys.stderr)
             print(f"Preserve both backups: requested={args.backup_id}, safety={safety['backup_id']}", file=sys.stderr)
@@ -725,6 +842,7 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
     port = _instance_host_port(service)
     if not tcp_listener_open(port):
         raise OperationsError(f"Current listener 127.0.0.1:{port} is not reachable; fix the service before updating")
+    _require_aether_egress(service)
     new_image, new_version = candidate_image("aether")
     if new_image == previous_image:
         print(f"{service} already uses candidate image {new_image}; no action taken")
@@ -762,6 +880,7 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
                 raise OperationsError("Updated container did not reach the running state")
             if not wait_for_tcp(port):
                 raise OperationsError(f"Updated listener 127.0.0.1:{port} did not become reachable")
+            _require_aether_egress(service)
         except Exception as update_error:
             print(f"Update failed: {update_error}", file=sys.stderr)
             try:
@@ -774,7 +893,7 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
             except Exception as rollback_error:
                 print(f"AUTOMATIC ROLLBACK ALSO FAILED: {rollback_error}", file=sys.stderr)
                 print(f"Preserve backup {backup_id}; do not delete runtime data.", file=sys.stderr)
-            raise OperationsError("Update did not pass its TCP-listener smoke test") from update_error
+            raise OperationsError("Update did not pass its SOCKS5 end-to-end smoke test") from update_error
 
     backup["update_result"] = "updated"
     backup["updated_image"] = new_image
@@ -821,6 +940,7 @@ def cmd_rollback(args: argparse.Namespace) -> int:
         )
     if not wait_for_tcp(_instance_host_port(service)):
         raise OperationsError("Rollback container started, but the previous TCP listener did not recover")
+    _require_aether_egress(service)
     metadata["update_result"] = "rolled-back"
     metadata["rolled_back_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     write_metadata(metadata_path, metadata)
@@ -833,7 +953,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Inspect and safely operate individual services")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("health", help="Read-only container and local-listener checks")
+    p = sub.add_parser("health", help="Read-only container, TCP listener, and SOCKS5 egress checks")
     p.add_argument("service", nargs="?", choices=service_names())
     p.set_defaults(func=cmd_health)
 

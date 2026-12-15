@@ -32,6 +32,21 @@ class StackTests(unittest.TestCase):
         self.assertEqual({item["id"] for item in items}, {"h2", "psiphon"})
         self.assertEqual(len({item["host_port"] for item in items}), len(items))
 
+    def test_instance_requires_explicit_cloudflare_trace_expectation(self):
+        probe = stack.INSTANCES_DIR / "temporary-test.json"
+        payload = {
+            "id": "temporary-test",
+            "host_port": 18991,
+            "container_port": 18991,
+            "environment": {"AETHER_SOCKS": "0.0.0.0:18991"},
+        }
+        probe.write_text(json.dumps(payload), encoding="utf-8")
+        try:
+            with self.assertRaises(stack.StackError):
+                stack.load_instances()
+        finally:
+            probe.unlink(missing_ok=True)
+
     def test_compose_ports_are_loopback_only(self):
         document = stack.compose_document()
         for name, service in document["services"].items():
@@ -46,7 +61,8 @@ class StackTests(unittest.TestCase):
             "id": "temporary-test",
             "host_port": 18991,
             "container_port": 18991,
-            "environment": {"AETHER_SOCKS": "0.0.0.0:18991"}
+            "environment": {"AETHER_SOCKS": "0.0.0.0:18991"},
+            "healthcheck": {"type": "cloudflare-trace", "expected_warp": "off"}
         }), encoding="utf-8")
         try:
             services = stack.compose_document()["services"]
