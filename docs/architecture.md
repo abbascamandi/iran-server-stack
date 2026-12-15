@@ -29,11 +29,12 @@
 
 ## Operations and rollback
 
-- `scripts/operations.py health` is read-only. For Aether it checks the container and local TCP listener only; it does not establish end-to-end proxy or egress health.
+- `scripts/operations.py health` is read-only. For Aether it checks container ownership/state, the loopback TCP listener, and HTTPS egress through SOCKS5 against the per-instance Cloudflare trace contract. The optional panel is reported as `RUNNING/UNVERIFIED` until a reliable application health endpoint is configured.
 - Mutating operations require exact Compose project/service labels and the expected runtime mount sources. Containers from another Compose project or checkout are rejected.
 - Backups stop only the selected service briefly, archive its required runtime paths, and restart it if it was previously running. Manual backups can be restored only against the same image, after a safety snapshot is created. Backups are private and excluded from Git.
-- Aether updates pull a digest-pinned candidate before downtime, snapshot the selected instance's data and private env file, recreate only that service, and require its local listener to return. A failed check triggers an attempted automatic restore of the snapshot and previous image.
-- Aether instances share one component image in `versions.lock.json`. Promote only after every instance is updated. Per-instance manual rollback is allowed before promotion; after promotion, use a component-wide rollback procedure to avoid version drift.
+- Aether updates pull a digest-pinned candidate before downtime, snapshot the selected instance's data and private env file, recreate only that service, and require both its listener and its SOCKS5 HTTPS egress contract to pass. Failed updates take an additional safety snapshot before automatic rollback.
+- Aether instances share one component image in `versions.lock.json`. A staged rollout may update instances one at a time while the active lock remains unchanged; the manager accepts either the active image or the validated candidate during that rollout. Promote only after every declared instance runs the candidate and has passed its update smoke test.
+- Per-instance rollback is allowed before promotion and creates a safety snapshot of the candidate state before restoring the pre-update snapshot. `rollback-release` accepts one pre-update backup ID for every instance still running the candidate, snapshots all candidate states, and then rolls the group back. If any service fails its smoke test, the manager attempts to restore all candidate states. When the lock was already promoted, it is reverted to the previous lock entry only after every instance is back on the previous image.
 - 3x-ui upgrades are deliberately not enabled. Its database and certificate/ACME migration checks and an application-specific health check must be validated before enabling upgrades. Backups are supported.
 
 ## Deliberately not migrated

@@ -144,7 +144,7 @@ python3 scripts/releases.py stage
 این فرمان‌ها را فقط روی نمونه‌ای از مخزن اجرا کن که با همین checkout و مسیرهای `runtime/` ساخته شده باشد. ابزار پیش از هر عملیات تغییردهنده، برچسب‌های Compose و مسیر volumeهای کانتینر را بررسی می‌کند؛ کانتینر متعلق به `/opt/aether-xray` یا هر پروژهٔ دیگری باید رد شود.
 
 ```bash
-# بررسی فقط‌خواندنی؛ برای Aether دسترسی TCP به listener محلی را هم می‌سنجد
+# بررسی فقط‌خواندنی؛ برای Aether آزمون HTTPS واقعی از مسیر SOCKS5 را هم اجرا می‌کند
 python3 scripts/operations.py health
 
 # backup هر سرویس؛ سرویس برای snapshot متوقف و سپس دوباره start می‌شود
@@ -160,7 +160,9 @@ sudo python3 scripts/operations.py update-aether aether-h2
 sudo python3 scripts/operations.py update-aether aether-psiphon
 ```
 
-`update-aether` فقط همان instance را تغییر می‌دهد. قبل از downtime، image قفل‌شدهٔ candidate را pull می‌کند؛ سپس سرویس را متوقف، داده و فایل env خصوصی همان نمونه را backup و فقط همان سرویس را recreate می‌کند. اگر کانتینر بالا نیاید یا TCP listener در مهلت آزمون برنگردد، تلاش می‌کند داده و image قبلی را خودکار بازیابی کند. این smoke test فقط دسترسی TCP به listener را تأیید می‌کند و سلامت انتها‌به‌انتهای تونل یا خروجی اینترنت را ثابت نمی‌کند.
+`update-aether` فقط همان instance را تغییر می‌دهد. قبل از downtime، image قفل‌شدهٔ candidate را pull می‌کند؛ سپس سرویس را متوقف، داده و فایل env خصوصی همان نمونه را backup و فقط همان سرویس را recreate می‌کند. پس از راه‌اندازی، هم listener و هم درخواست HTTPS از مسیر SOCKS5 و انتظار `warp` همان نمونه بررسی می‌شوند. اگر آزمون شکست بخورد، ابزار ابتدا از وضعیت ناموفق یک safety snapshot می‌گیرد و سپس تلاش می‌کند داده و image قبلی را خودکار بازیابی کند. image و lock فعال تا زمان promote تغییر نمی‌کنند.
+
+می‌توان نمونه‌ها را یکی‌یکی به‌روزرسانی کرد؛ بعد از به‌روزرسانی اول، نمونهٔ بعدی نیز candidate یا image فعلی lock را می‌پذیرد. به همین دلیل در طول rollout، `versions.lock.json` را هنوز promote نکن.
 
 بعد از اینکه **تمام نمونه‌های Aether** به candidate ارتقا یافتند و جداگانه آزمایش شدند، نسخه را در lock فعال ثبت کن:
 
@@ -168,15 +170,23 @@ sudo python3 scripts/operations.py update-aether aether-psiphon
 python3 scripts/releases.py promote aether
 ```
 
-این فرمان با تأیید متنی، فقط `versions.lock.json` را تغییر می‌دهد؛ هیچ کانتینری را اجرا یا restart نمی‌کند. تا قبل از promote، در صورت نیاز می‌توان با شناسهٔ snapshot چاپ‌شده از عملیات update برگردشت:
+این فرمان با تأیید متنی، فقط `versions.lock.json` را تغییر می‌دهد؛ هیچ کانتینری را اجرا یا restart نمی‌کند. تا قبل از promote، برای rollback یک نمونه از شناسهٔ snapshot چاپ‌شده استفاده کن:
 
 ```bash
 sudo python3 scripts/operations.py rollback BACKUP_ID
 ```
 
-Rollback تک‌نمونه‌ای عمداً پس از promote قفل مشترک Aether مسدود می‌شود؛ چون همهٔ نمونه‌ها یک نسخهٔ مشترک در lockfile دارند و rollback یک نمونه پس از promote باعث اختلاف نسخه با وضعیت declarative می‌شود. برای rollback پس از promote به رویهٔ جداگانهٔ بازگشت کل مؤلفه نیاز است.
+Rollback تک‌نمونه‌ای پس از promote مسدود است. برای بازگرداندن همهٔ نمونه‌هایی که candidate را اجرا می‌کنند (چه rollout هنوز کامل نشده باشد و چه lock قبلاً promote شده باشد)، از دستور گروهی استفاده کن و یک شناسهٔ `pre-update` برای هر نمونهٔ در حال اجرای candidate بده:
 
-پشتیبان‌ها در `backups/` با مجوزهای محدود ذخیره و از Git حذف می‌شوند. آن‌ها را در مقصدی جداگانه و امن نیز کپی کن. `restore-backup` فقط backup دستی/ایمنی با همان image فعلی را می‌پذیرد، پیش از بازیابی یک snapshot ایمنی می‌سازد و در صورت شکست تلاش می‌کند وضعیت قبلی را برگرداند. اگر runtime شامل symlink باشد، backup برای جلوگیری از دنبال‌کردن مسیرهای نامطمئن متوقف می‌شود.
+```bash
+sudo python3 scripts/operations.py rollback-release BACKUP_ID_H2 BACKUP_ID_PSIPHON
+```
+
+این عملیات ابتدا image قبلی را برای همهٔ نمونه‌های درگیر pull می‌کند، سپس از وضعیت فعلی هرکدام safety snapshot می‌سازد و بعد rollback را انجام می‌دهد. در صورت شکست، سعی می‌کند همهٔ نمونه‌های درگیر را به image و دادهٔ candidate برگرداند. اگر lock قبلاً promote شده باشد، فقط پس از موفقیت rollback همهٔ نمونه‌ها، lock نیز به نسخهٔ قبلی بازمی‌گردد. شناسه‌ها را از خروجی update بردار؛ نمونه‌هایی که هنوز روی image قبلی هستند نباید در فهرست باشند.
+
+پشتیبان‌ها در `backups/` با مجوزهای محدود ذخیره و از Git حذف می‌شوند. آن‌ها را در مقصدی جداگانه و امن نیز کپی کن. `restore-backup` فقط backup دستی/ایمنی با همان image فعلی را می‌پذیرد، پیش از بازیابی یک snapshot ایمنی می‌سازد و در صورت شکست تلاش می‌کند وضعیت قبلی را برگرداند. Snapshotهای ایمنی حاصل از rollback ناموفق نیز برای بازیابی دستی قابل استفاده‌اند. اگر runtime شامل symlink باشد، backup برای جلوگیری از دنبال‌کردن مسیرهای نامطمئن متوقف می‌شود.
+
+در خروجی `health`، پنل 3x-ui در حال حاضر فقط با وضعیت `RUNNING/UNVERIFIED` گزارش می‌شود؛ این عبارت عمداً ادعای سلامت برنامه یا دیتابیس پنل نمی‌کند.
 
 **ارتقای 3x-ui هنوز توسط این مدیر فعال نشده است.** عملیات `backup x-ui` پشتیبان‌گیری متوقف‌شده از دیتابیس، وضعیت ACME و گواهی‌ها را فراهم می‌کند؛ اما اجرای نسخهٔ جدید پنل فعلاً مسدود است تا آزمون migration دیتابیس و health check اختصاصی پنل جداگانه طراحی شود. `promote x-ui` نیز در این مرحله پشتیبانی نمی‌شود.
 

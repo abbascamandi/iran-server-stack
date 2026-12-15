@@ -389,7 +389,10 @@ def health_one(service: str) -> bool:
             return False
         suffix = f"127.0.0.1:{port}; {detail}"
     else:
-        suffix = "container running; no Docker healthcheck or fixed panel health endpoint is configured"
+        print(
+            "x-ui: RUNNING/UNVERIFIED; no Docker healthcheck or fixed panel health endpoint is configured"
+        )
+        return True
     if health_status:
         suffix += f"; Docker health={health_status}"
     else:
@@ -672,20 +675,88 @@ def candidate_image(component: str) -> tuple[str, str]:
     version = item.get("version")
     if not isinstance(version, str) or not version:
         raise OperationsError("Candidate version is missing")
+    policy = json.loads((ROOT / "versions.policy.json").read_text(encoding="utf-8"))
+    upstream_repo = (policy.get(component) or {}).get("github_repo")
+    release_url = item.get("release_url")
+    if (
+        not isinstance(upstream_repo, str)
+        or not isinstance(release_url, str)
+        or not release_url.startswith(f"https://github.com/{upstream_repo}/releases/")
+    ):
+        raise OperationsError("Candidate release URL does not match the configured upstream repository")
     return image, version
+
+
+def validate_aether_lock_item(item: dict[str, Any]) -> None:
+    repository = expected_image_repository("aether")
+    digest = item.get("digest")
+    image = item.get("image")
+    version = item.get("version")
+    release_url = item.get("release_url")
+    policy = json.loads((ROOT / "versions.policy.json").read_text(encoding="utf-8"))
+    upstream_repo = (policy.get("aether") or {}).get("github_repo")
+    if (
+        item.get("repository") != repository
+        or not isinstance(digest, str)
+        or not DIGEST_RE.fullmatch(digest)
+        or image != f"{repository}@{digest}"
+        or not isinstance(version, str)
+        or not version
+        or not isinstance(upstream_repo, str)
+        or not isinstance(release_url, str)
+        or not release_url.startswith(f"https://github.com/{upstream_repo}/releases/")
+    ):
+        raise OperationsError("Aether lock entry is invalid for the configured upstream")
+
+
+def write_aether_lock_item(item: dict[str, Any]) -> None:
+    """Atomically replace only the Aether component in versions.lock.json."""
+    validate_aether_lock_item(item)
+
+    repository = item["repository"]
+    digest = item["digest"]
+    image = item["image"]
+    version = item["version"]
+
+    lock = stack.load_lock()
+    lock["components"]["aether"] = {
+        "repository": repository,
+        "version": version,
+        "digest": digest,
+        "image": image,
+        "release_url": item.get("release_url", ""),
+    }
+    path = stack.LOCK_FILE
+    temporary = path.with_name(path.name + f".{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(lock, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, path.stat().st_mode & 0o777)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _container_running(container: dict[str, Any]) -> bool:
     return bool((container.get("State") or {}).get("Running"))
 
 
-def _verify_aether_image_matches_lock(container: dict[str, Any]) -> str:
+def _verify_aether_image_matches_lock(
+    container: dict[str, Any], *, candidate_image_ref: str | None = None
+) -> str:
     locked = stack.load_lock()["components"]["aether"]["image"]
     actual = (container.get("Config") or {}).get("Image")
-    if actual != locked:
+    allowed = {locked}
+    if candidate_image_ref is not None:
+        validate_image_for_service("aether-h2", candidate_image_ref)
+        allowed.add(candidate_image_ref)
+    if actual not in allowed:
         raise OperationsError(
-            "Running image differs from versions.lock.json. Refusing to update a drifted service. "
-            f"Locked={locked}; running={actual}"
+            "Running image matches neither the active Aether lock nor the validated staged candidate. "
+            f"Allowed={sorted(allowed)}; running={actual}"
         )
     return actual
 
@@ -710,20 +781,62 @@ def _restart_if_stopped(service: str, image: str, env_file: Path) -> None:
 
 
 
-def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: Path) -> None:
+def _ensure_stopped(service: str, env_file: Path) -> dict[str, Any] | None:
     run_compose(service, ["stop", service], env_file, check=False)
     current = inspect_container_optional(service)
     if current is not None:
-        # Do not restore files if a differently managed container owns the name or is still running.
         validate_container_scope(service, current)
         if _container_running(current):
-            raise OperationsError("Could not stop the updated container; runtime data was not restored")
-    restore_snapshot(backup_id)
-    _start_with_image(service, previous_image, env_file)
+            raise OperationsError(f"Could not stop {service}; runtime data was not changed")
+    return current
+
+
+def _verify_started_aether(service: str) -> None:
+    container = inspect_container(service)
+    if not _container_running(container):
+        raise OperationsError(f"{service} did not return to the running state")
     port = _instance_host_port(service)
     if not wait_for_tcp(port):
-        raise OperationsError(f"Previous version was restored, but listener 127.0.0.1:{port} did not recover")
+        raise OperationsError(f"{service} listener 127.0.0.1:{port} did not recover")
     _require_aether_egress(service)
+
+
+def _recover_from_safety_snapshot(
+    service: str,
+    safety_backup_id: str,
+    safety_image: str,
+    env_file: Path,
+) -> None:
+    _ensure_stopped(service, env_file)
+    restore_snapshot(safety_backup_id)
+    _start_with_image(service, safety_image, env_file)
+    _verify_started_aether(service)
+
+
+def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: Path) -> str:
+    """Restore the old image/data, retaining a safety snapshot of the failed update state."""
+    with image_override(service, previous_image) as override:
+        run_compose(service, ["pull", service], env_file, override)
+    current = _ensure_stopped(service, env_file)
+    current_image = ((current or {}).get("Config") or {}).get("Image")
+    if not isinstance(current_image, str):
+        raise OperationsError("Could not identify the failed container image; refusing to restore data")
+    safety = create_snapshot(service, current_image, "pre-auto-rollback")
+    try:
+        restore_snapshot(backup_id)
+        _start_with_image(service, previous_image, env_file)
+        _verify_started_aether(service)
+    except Exception as rollback_error:
+        try:
+            _recover_from_safety_snapshot(service, safety["backup_id"], current_image, env_file)
+        except Exception as recovery_error:
+            print(
+                f"AUTOMATIC ROLLBACK RECOVERY ALSO FAILED; preserve safety backup {safety['backup_id']}: "
+                f"{recovery_error}",
+                file=sys.stderr,
+            )
+        raise OperationsError(f"Automatic rollback failed: {rollback_error}; safety backup={safety['backup_id']}") from rollback_error
+    return safety["backup_id"]
 
 
 def cmd_backup(args: argparse.Namespace) -> int:
@@ -758,8 +871,14 @@ def cmd_backup(args: argparse.Namespace) -> int:
 
 def cmd_restore_backup(args: argparse.Namespace) -> int:
     metadata, _, _ = load_backup(args.backup_id)
-    if metadata.get("reason") not in ("manual-backup", "pre-restore"):
-        raise OperationsError("restore-backup accepts manual/safety backups only; use rollback for update snapshots")
+    if metadata.get("reason") not in (
+        "manual-backup",
+        "pre-restore",
+        "pre-rollback",
+        "pre-auto-rollback",
+        "pre-release-rollback",
+    ):
+        raise OperationsError("restore-backup accepts manual/safety backups only; use rollback for pre-update snapshots")
     service = metadata["service"]
     container = inspect_container(service)
     current_image = (container.get("Config") or {}).get("Image")
@@ -835,19 +954,20 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
     service = args.service
     if not service.startswith("aether-"):
         raise OperationsError("This staged updater currently supports Aether instances only; 3x-ui upgrades are deliberately gated")
+    new_image, new_version = candidate_image("aether")
     container = inspect_container(service)
     if not _container_running(container):
         raise OperationsError(f"{service} is not running; start and verify it before updating")
-    previous_image = _verify_aether_image_matches_lock(container)
+    previous_image = _verify_aether_image_matches_lock(container, candidate_image_ref=new_image)
     port = _instance_host_port(service)
     if not tcp_listener_open(port):
         raise OperationsError(f"Current listener 127.0.0.1:{port} is not reachable; fix the service before updating")
     _require_aether_egress(service)
-    new_image, new_version = candidate_image("aether")
     if new_image == previous_image:
         print(f"{service} already uses candidate image {new_image}; no action taken")
         return 0
 
+    previous_lock = dict(stack.load_lock()["components"]["aether"])
     env_file = env_file_for(service)
     confirm(f"UPDATE {service}", args.yes)
     with image_override(service, new_image) as override:
@@ -863,6 +983,8 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
             raise
         try:
             backup = create_snapshot(service, previous_image, "pre-update")
+            backup["previous_lock"] = previous_lock
+            write_metadata(BACKUP_DIR / f"{backup['backup_id']}.json", backup)
         except Exception:
             # No snapshot exists yet, so preserve the old data and simply restart the old image.
             _start_with_image(service, previous_image, env_file)
@@ -884,12 +1006,16 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
         except Exception as update_error:
             print(f"Update failed: {update_error}", file=sys.stderr)
             try:
-                _auto_rollback(service, backup_id, previous_image, env_file)
+                safety_backup_id = _auto_rollback(service, backup_id, previous_image, env_file)
                 backup["update_result"] = "auto-rolled-back"
                 backup["updated_image"] = new_image
                 backup["updated_version"] = new_version
+                backup["auto_rollback_safety_backup_id"] = safety_backup_id
                 write_metadata(BACKUP_DIR / f"{backup_id}.json", backup)
-                print(f"Automatic rollback succeeded. Backup retained: {backup_id}", file=sys.stderr)
+                print(
+                    f"Automatic rollback succeeded. Pre-update={backup_id}; failed-state safety={safety_backup_id}",
+                    file=sys.stderr,
+                )
             except Exception as rollback_error:
                 print(f"AUTOMATIC ROLLBACK ALSO FAILED: {rollback_error}", file=sys.stderr)
                 print(f"Preserve backup {backup_id}; do not delete runtime data.", file=sys.stderr)
@@ -924,28 +1050,181 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     active_image = stack.load_lock()["components"]["aether"]["image"]
     if active_image != previous_image:
         raise OperationsError(
-            "The shared Aether lock has already changed. Per-instance rollback would create version drift; "
-            "use the later stack-wide rollback procedure instead. No action was taken."
+            "The shared Aether lock has already changed. Per-instance rollback is blocked; "
+            "use rollback-release with the pre-update backup IDs for every updated Aether instance."
         )
     confirm(f"ROLLBACK {args.backup_id}", args.yes)
+    current_image = metadata["updated_image"]
     with image_override(service, previous_image) as override:
         run_compose(service, ["pull", service], env_file, override)
-        run_compose(service, ["stop", service], env_file)
+    _ensure_stopped(service, env_file)
+    try:
+        safety = create_snapshot(service, current_image, "pre-rollback")
+    except Exception:
+        _start_with_image(service, current_image, env_file)
+        raise
+    try:
         restore_snapshot(args.backup_id)
-        run_compose(
-            service,
-            ["up", "-d", "--no-deps", "--force-recreate", "--pull", "never", service],
-            env_file,
-            override,
-        )
-    if not wait_for_tcp(_instance_host_port(service)):
-        raise OperationsError("Rollback container started, but the previous TCP listener did not recover")
-    _require_aether_egress(service)
+        _start_with_image(service, previous_image, env_file)
+        _verify_started_aether(service)
+    except Exception as rollback_error:
+        print(f"Rollback failed: {rollback_error}", file=sys.stderr)
+        try:
+            _recover_from_safety_snapshot(service, safety["backup_id"], current_image, env_file)
+        except Exception as recovery_error:
+            print(
+                f"SAFETY RECOVERY FAILED: {recovery_error}; preserve safety backup {safety['backup_id']}",
+                file=sys.stderr,
+            )
+        raise OperationsError(
+            f"Rollback did not complete; current-state safety backup={safety['backup_id']}"
+        ) from rollback_error
     metadata["update_result"] = "rolled-back"
     metadata["rolled_back_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    metadata["rollback_safety_backup_id"] = safety["backup_id"]
     write_metadata(metadata_path, metadata)
     print(f"Rolled back {service} to {previous_image}")
+    print(f"Current-state safety snapshot retained: {safety['backup_id']}")
     print("The active versions.lock.json was not changed.")
+    return 0
+
+
+def cmd_rollback_release(args: argparse.Namespace) -> int:
+    """Roll back every currently-updated Aether instance as one guarded release operation."""
+    stack.render()
+    backups_by_service: dict[str, tuple[dict[str, Any], Path]] = {}
+    for backup_id in args.backup_ids:
+        metadata, metadata_path, _ = load_backup(backup_id)
+        service = metadata.get("service")
+        if not isinstance(service, str) or not service.startswith("aether-"):
+            raise OperationsError(f"Backup {backup_id} is not an Aether update snapshot")
+        if service in backups_by_service:
+            raise OperationsError(f"More than one backup was supplied for {service}")
+        if metadata.get("reason") != "pre-update" or metadata.get("update_result") != "updated":
+            raise OperationsError(f"Backup {backup_id} is not a completed, not-yet-rolled-back update")
+        updated_image = metadata.get("updated_image")
+        previous_image = metadata.get("image")
+        validate_image_for_service(service, updated_image if isinstance(updated_image, str) else "")
+        validate_image_for_service(service, previous_image if isinstance(previous_image, str) else "")
+        previous_lock = metadata.get("previous_lock")
+        if not isinstance(previous_lock, dict) or previous_lock.get("image") != previous_image:
+            raise OperationsError(f"Backup {backup_id} has no valid previous lock metadata")
+        validate_aether_lock_item(previous_lock)
+        backups_by_service[service] = (metadata, metadata_path)
+
+    if not backups_by_service:
+        raise OperationsError("At least one pre-update backup ID is required")
+
+    candidate_images = {item[0].get("updated_image") for item in backups_by_service.values()}
+    previous_images = {item[0].get("image") for item in backups_by_service.values()}
+    previous_locks = {json.dumps(item[0]["previous_lock"], sort_keys=True) for item in backups_by_service.values()}
+    if len(candidate_images) != 1 or len(previous_images) != 1 or len(previous_locks) != 1:
+        raise OperationsError("All supplied backups must belong to the same Aether release transition")
+    candidate_ref = next(iter(candidate_images))
+    previous_ref = next(iter(previous_images))
+    previous_lock = json.loads(next(iter(previous_locks)))
+    validate_image_for_service("aether-h2", candidate_ref)
+    validate_image_for_service("aether-h2", previous_ref)
+
+    active_lock_item = stack.load_lock()["components"]["aether"]
+    active_image = active_lock_item["image"]
+    if active_image not in (previous_ref, candidate_ref):
+        raise OperationsError("Active Aether lock is neither the previous nor the candidate release")
+
+    # Preflight every declared instance. A service running the candidate must have
+    # its own update backup; services already on the previous digest need no backup.
+    updated_services: list[str] = []
+    env_files: dict[str, Path] = {}
+    for service in service_names():
+        if not service.startswith("aether-"):
+            continue
+        container = inspect_container(service)
+        if not _container_running(container):
+            raise OperationsError(f"{service} is not running; release rollback preflight failed")
+        running_image = (container.get("Config") or {}).get("Image")
+        if running_image == candidate_ref:
+            if service not in backups_by_service:
+                raise OperationsError(f"Missing update backup for candidate-running instance {service}")
+            if not tcp_listener_open(_instance_host_port(service)):
+                raise OperationsError(f"{service} listener is unreachable; refusing release rollback")
+            _require_aether_egress(service)
+            updated_services.append(service)
+            env_files[service] = env_file_for(service)
+        elif running_image == previous_ref:
+            if service in backups_by_service:
+                raise OperationsError(f"{service} already runs the previous image; do not reuse its update backup")
+        else:
+            raise OperationsError(f"{service} runs an unexpected image {running_image!r}; refusing release rollback")
+
+    if set(backups_by_service) != set(updated_services):
+        raise OperationsError("Supplied backup IDs must match exactly the instances currently running the candidate")
+    if not updated_services:
+        raise OperationsError("No Aether instances are currently running the candidate image")
+    if active_image == candidate_ref and len(updated_services) != len(
+        [name for name in service_names() if name.startswith("aether-")]
+    ):
+        raise OperationsError("Active lock is promoted, but not every declared Aether instance runs the candidate")
+
+    confirm("ROLLBACK AETHER RELEASE", args.yes)
+
+    # Pull the previous image for every affected service before taking any
+    # service down. This keeps image availability failures out of the outage.
+    for service in updated_services:
+        with image_override(service, previous_ref) as override:
+            run_compose(service, ["pull", service], env_files[service], override)
+
+    # First create and validate a recovery snapshot for every candidate instance,
+    # restarting each one before moving to the next. No old data is restored yet.
+    safety_by_service: dict[str, str] = {}
+    for service in updated_services:
+        env_file = env_files[service]
+        _ensure_stopped(service, env_file)
+        try:
+            safety = create_snapshot(service, candidate_ref, "pre-release-rollback")
+            safety_by_service[service] = safety["backup_id"]
+        finally:
+            _start_with_image(service, candidate_ref, env_file)
+            _verify_started_aether(service)
+
+    try:
+        for service in updated_services:
+            env_file = env_files[service]
+            _ensure_stopped(service, env_file)
+            backup = backups_by_service[service][0]
+            restore_snapshot(backup["backup_id"])
+            _start_with_image(service, previous_ref, env_file)
+            _verify_started_aether(service)
+        # Update the lock only after every service has returned to the previous
+        # image and passed its SOCKS5 smoke test.
+        if active_image == candidate_ref:
+            write_aether_lock_item(previous_lock)
+    except Exception as rollback_error:
+        print(f"Release rollback failed: {rollback_error}", file=sys.stderr)
+        recovery_errors: list[str] = []
+        for service in updated_services:
+            try:
+                _recover_from_safety_snapshot(
+                    service,
+                    safety_by_service[service],
+                    candidate_ref,
+                    env_files[service],
+                )
+            except Exception as recovery_error:
+                recovery_errors.append(f"{service}: {recovery_error}")
+        if recovery_errors:
+            print("SAFETY RECOVERY INCOMPLETE: " + " | ".join(recovery_errors), file=sys.stderr)
+        print("Preserve all pre-update and pre-release-rollback backups.", file=sys.stderr)
+        raise OperationsError("Release rollback did not complete; the active lock was not changed") from rollback_error
+
+    for service, (metadata, metadata_path) in backups_by_service.items():
+        metadata["update_result"] = "rolled-back"
+        metadata["rolled_back_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        metadata["release_rollback_safety_backup_id"] = safety_by_service[service]
+        write_metadata(metadata_path, metadata)
+
+    print(f"Rolled back {len(updated_services)} Aether instance(s) to {previous_ref}")
+    print("Every supplied backup and pre-release safety snapshot was retained.")
+    print("The active Aether lock matches the previous release.")
     return 0
 
 
@@ -976,6 +1255,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("backup_id")
     p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
     p.set_defaults(func=cmd_rollback)
+
+    p = sub.add_parser(
+        "rollback-release",
+        help="Roll back all currently candidate-running Aether instances from their update backup IDs",
+    )
+    p.add_argument("backup_ids", nargs="+", help="One pre-update backup ID for each instance running the candidate")
+    p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
+    p.set_defaults(func=cmd_rollback_release)
     return parser
 
 

@@ -41,3 +41,29 @@ This follow-up adds per-instance Cloudflare trace expectations and verifies real
 The check confirms the behavior observable from the local SOCKS5 endpoint. For Psiphon, `warp=off` is expected but is not by itself a cryptographic or application-internal proof of the Psiphon transport.
 
 Run the unit tests and non-deploying render/validate commands after applying. The patch does not start, stop, pull, recreate, or alter containers.
+
+
+# Operations stage 3: transactional rollback and multi-instance rollout
+
+- Sequential instance updates now accept either the active locked image or the validated staged candidate, allowing multiple Aether instances to be updated before the shared lock is promoted.
+- Every update snapshot records the previous Aether lock entry so a promoted release can later be reverted consistently.
+- Automatic and manual rollback take a safety snapshot of the current state before restoring older data. Failed recovery retains both snapshots.
+- `rollback-release BACKUP_ID...` rolls back every instance currently running the candidate as a single guarded operation. It pulls the previous image before downtime, snapshots every candidate state, verifies restored SOCKS5 egress, and reverts the active lock only after all instances pass.
+- Safety snapshots from failed rollback attempts are accepted by `restore-backup` when the running image matches the snapshot image.
+- The panel health command reports `RUNNING/UNVERIFIED`; it does not claim application/database health without a panel-specific endpoint.
+
+The rollback and update flows are unit-tested with mocked Docker operations. Docker/Compose runtime behavior still needs validation on an isolated deployment before use on a production server.
+
+## Apply stage 3
+
+Extract this archive at the repository root, then run:
+
+```bash
+sudo python3 -m compileall -q scripts tests
+sudo python3 -m unittest discover -s tests -v
+sudo python3 scripts/operations.py --help
+sudo python3 scripts/stack.py render
+sudo python3 scripts/xray.py
+```
+
+These are non-deploying checks. Do not run `stack.py up`, `update-aether`, `rollback`, or `rollback-release` as part of patch installation. The latter commands are mutating operations and require a separately deployed stack owned by this checkout.

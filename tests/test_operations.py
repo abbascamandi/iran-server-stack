@@ -231,11 +231,235 @@ class OperationsTests(unittest.TestCase):
                         "version": "v9.9.9",
                         "digest": "sha256:" + "c" * 64,
                         "image": image,
+                    "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v9.9.9",
                     }
                 }
             }), encoding="utf-8")
             with patch.object(operations, "CANDIDATE_FILE", candidate_path):
                 self.assertEqual(operations.candidate_image("aether"), (image, "v9.9.9"))
+
+    def test_update_preflight_accepts_locked_and_staged_images_for_sequential_instances(self):
+        locked = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        staged = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        with patch.object(operations.stack, "load_lock", return_value={
+            "components": {"aether": {"image": locked}}
+        }), patch.object(operations, "validate_image_for_service"):
+            self.assertEqual(
+                operations._verify_aether_image_matches_lock(
+                    {"Config": {"Image": locked}}, candidate_image_ref=staged
+                ),
+                locked,
+            )
+            self.assertEqual(
+                operations._verify_aether_image_matches_lock(
+                    {"Config": {"Image": staged}}, candidate_image_ref=staged
+                ),
+                staged,
+            )
+            with self.assertRaises(operations.OperationsError):
+                operations._verify_aether_image_matches_lock(
+                    {"Config": {"Image": "ghcr.io/cluvexstudio/aether@sha256:" + "3" * 64}},
+                    candidate_image_ref=staged,
+                )
+
+    def test_lock_rollback_updates_only_aether_and_preserves_panel_lock(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lock_path = Path(temp_dir) / "versions.lock.json"
+            lock_path.write_text("{}\n", encoding="utf-8")
+            old_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+            new_image = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+            panel_image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "f" * 64
+            previous_lock = {
+                "repository": "ghcr.io/cluvexstudio/aether",
+                "version": "v1.0.0",
+                "digest": "sha256:" + "1" * 64,
+                "image": old_image,
+                "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+            }
+            current_lock = {
+                "repository": "ghcr.io/cluvexstudio/aether",
+                "version": "v2.0.0",
+                "digest": "sha256:" + "2" * 64,
+                "image": new_image,
+                "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v2.0.0",
+            }
+            lock = {"schema": 1, "components": {
+                "aether": current_lock,
+                "x-ui": {"repository": "ghcr.io/mhsanaei/3x-ui", "version": "v3.12.0",
+                         "digest": "sha256:" + "f" * 64, "image": panel_image},
+            }}
+            with patch.object(operations.stack, "load_lock", return_value=lock), \
+                 patch.object(operations.stack, "LOCK_FILE", lock_path):
+                operations.write_aether_lock_item(previous_lock)
+            written = json.loads(lock_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["components"]["aether"], previous_lock)
+            self.assertEqual(written["components"]["x-ui"]["image"], panel_image)
+
+    def test_auto_rollback_takes_safety_snapshot_of_failed_update_state(self):
+        failed_image = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        current = {"Config": {"Image": failed_image}, "State": {"Running": False}}
+        with patch.object(operations, "run_compose"), \
+             patch.object(operations, "_ensure_stopped", return_value=current), \
+             patch.object(operations, "create_snapshot", return_value={"backup_id": "safety-id"}) as snapshot, \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_aether"):
+            result = operations._auto_rollback("aether-h2", "pre-update-id", previous_image, Path("/tmp/.env"))
+        self.assertEqual(result, "safety-id")
+        snapshot.assert_called_once_with("aether-h2", failed_image, "pre-auto-rollback")
+        restore.assert_called_once_with("pre-update-id")
+        start.assert_called_once_with("aether-h2", previous_image, Path("/tmp/.env"))
+
+    def test_per_instance_rollback_creates_safety_snapshot_before_restore(self):
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        updated_image = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        metadata = {
+            "backup_id": "20261215T010101Z-aether-h2-1234abcd",
+            "service": "aether-h2",
+            "reason": "pre-update",
+            "image": previous_image,
+            "updated_image": updated_image,
+            "update_result": "updated",
+        }
+        container = {"Config": {"Image": updated_image}, "State": {"Running": True}}
+        env_file = Path("/tmp/.env")
+        with patch.object(operations, "load_backup", return_value=(metadata, Path("metadata.json"), Path("archive.tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"aether": {"image": previous_image}}}), \
+             patch.object(operations, "env_file_for", return_value=env_file), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", return_value={"backup_id": "safety-id"}) as snapshot, \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_aether"), \
+             patch.object(operations, "write_metadata") as write:
+            result = operations.cmd_rollback(SimpleNamespace(backup_id=metadata["backup_id"], yes=True))
+        self.assertEqual(result, 0)
+        snapshot.assert_called_once_with("aether-h2", updated_image, "pre-rollback")
+        restore.assert_called_once_with(metadata["backup_id"])
+        start.assert_called_once_with("aether-h2", previous_image, env_file)
+        self.assertEqual(metadata["rollback_safety_backup_id"], "safety-id")
+        write.assert_called_once()
+
+    def test_release_rollback_restores_all_instances_and_reverts_lock_last(self):
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        candidate = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_lock = {
+            "repository": "ghcr.io/cluvexstudio/aether",
+            "version": "v1.0.0",
+            "digest": "sha256:" + "1" * 64,
+            "image": previous_image,
+            "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+        }
+        records = {}
+        for service in ("aether-h2", "aether-psiphon"):
+            backup_id = f"20261215T010101Z-{service}-1234abcd"
+            records[backup_id] = {
+                "backup_id": backup_id,
+                "service": service,
+                "reason": "pre-update",
+                "image": previous_image,
+                "updated_image": candidate,
+                "update_result": "updated",
+                "previous_lock": previous_lock,
+            }
+        containers = {
+            service: {"Config": {"Image": candidate}, "State": {"Running": True}}
+            for service in (
+                records[list(records)[0]]["service"],
+                records[list(records)[1]]["service"],
+            )
+        }
+        env_file = Path("/tmp/.env")
+        with patch.object(operations, "stack") as stack_mock, \
+             patch.object(operations, "service_names", return_value=["aether-h2", "aether-psiphon", "x-ui"]), \
+             patch.object(operations, "load_backup", side_effect=lambda backup_id: (records[backup_id], Path(backup_id + ".json"), Path(backup_id + ".tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", side_effect=lambda service: containers[service]), \
+             patch.object(operations, "_instance_host_port", side_effect=[1819, 1821]), \
+             patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_require_aether_egress"), \
+             patch.object(operations, "env_file_for", return_value=env_file), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_aether"), \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "write_aether_lock_item") as write_lock, \
+             patch.object(operations, "write_metadata") as write_metadata:
+            stack_mock.render.return_value = None
+            stack_mock.load_lock.return_value = {"components": {"aether": {
+                "repository": "ghcr.io/cluvexstudio/aether", "image": candidate
+            }}}
+            stack_mock.StackError = RuntimeError
+            result = operations.cmd_rollback_release(SimpleNamespace(backup_ids=list(records), yes=True))
+        self.assertEqual(result, 0)
+        write_lock.assert_called_once_with(previous_lock)
+        self.assertEqual(start.call_count, 4)  # two safety restarts, then two previous-image starts
+        self.assertEqual(restore.call_count, 2)
+        self.assertEqual(write_metadata.call_count, 2)
+
+    def test_release_rollback_recovers_candidate_state_when_one_instance_fails(self):
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        candidate = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_lock = {
+            "repository": "ghcr.io/cluvexstudio/aether",
+            "version": "v1.0.0",
+            "digest": "sha256:" + "1" * 64,
+            "image": previous_image,
+            "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+        }
+        records = {}
+        for service in ("aether-h2", "aether-psiphon"):
+            backup_id = f"20261215T010101Z-{service}-1234abcd"
+            records[backup_id] = {
+                "backup_id": backup_id, "service": service, "reason": "pre-update",
+                "image": previous_image, "updated_image": candidate, "update_result": "updated",
+                "previous_lock": previous_lock,
+            }
+        containers = {service: {"Config": {"Image": candidate}, "State": {"Running": True}}
+                      for service in ("aether-h2", "aether-psiphon")}
+        # Two candidate-state checks during safety snapshotting succeed, the first
+        # rollback health check succeeds, and the second fails. Recovery checks succeed.
+        verify_results = [None, None, None, RuntimeError("smoke test failed"), None, None]
+        def verify_side_effect(_service):
+            result = verify_results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+        with patch.object(operations, "stack") as stack_mock, \
+             patch.object(operations, "service_names", return_value=["aether-h2", "aether-psiphon", "x-ui"]), \
+             patch.object(operations, "load_backup", side_effect=lambda backup_id: (records[backup_id], Path(backup_id + ".json"), Path(backup_id + ".tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", side_effect=lambda service: containers[service]), \
+             patch.object(operations, "_instance_host_port", side_effect=[1819, 1821]), \
+             patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_require_aether_egress"), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \
+             patch.object(operations, "_start_with_image"), \
+             patch.object(operations, "_verify_started_aether", side_effect=verify_side_effect), \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "write_aether_lock_item") as write_lock:
+            stack_mock.render.return_value = None
+            stack_mock.load_lock.return_value = {"components": {"aether": {
+                "repository": "ghcr.io/cluvexstudio/aether", "image": candidate
+            }}}
+            stack_mock.StackError = RuntimeError
+            with self.assertRaises(operations.OperationsError):
+                operations.cmd_rollback_release(SimpleNamespace(backup_ids=list(records), yes=True))
+        self.assertEqual(restore.call_count, 4)  # two old snapshots, then two safety snapshots
+        restored_ids = [call.args[0] for call in restore.call_args_list]
+        self.assertEqual(restored_ids, [records[list(records)[0]]["backup_id"], records[list(records)[1]]["backup_id"], "safe-h2", "safe-psiphon"])
+        write_lock.assert_not_called()
 
 
 if __name__ == "__main__":
