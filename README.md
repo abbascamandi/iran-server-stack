@@ -31,62 +31,57 @@
 
 ## نیازمندی‌ها
 
-- Ubuntu 24.04 یا Linux سازگار
+- Ubuntu 24.04 amd64 برای مسیر نصب‌کنندهٔ مرکزی
 - Docker Engine و Docker Compose plugin نسخهٔ 2.24 یا بالاتر (برای `env_file.required: false`)
 - Python 3.11 یا جدیدتر
 - برای تشخیص digest نسخه‌های جدید: Docker Buildx
 
 ## نصب تمیز روی سرور جدید
 
+نصب‌کنندهٔ مرکزی فعلاً برای **Ubuntu 24.04 amd64** طراحی شده است. این مسیر برای نصب تمیز روی میزبان جدید است و دیتابیس یا کاربران پنل، گواهی‌ها، وضعیت ACME یا هویت Aether یک سرور موجود را مهاجرت نمی‌دهد.
+
+ابتدا مخزن را روی سرور جدید دریافت کن:
+
 ```bash
 git clone <YOUR_REPOSITORY_URL> iran-server-stack
 cd iran-server-stack
-cp .env.example .env
-chmod 600 .env
 ```
 
-در `.env`، مقدار `XUI_INIT_WEB_BASE_PATH` را با یک مسیر تصادفی و طولانی جایگزین کن. این متغیر مسیر پنل را در راه‌اندازی اولیه تنظیم می‌کند؛ نام کاربری و گذرواژهٔ پنل را از خود پنل/فرمان 3x-ui مدیریت کن و در Git قرار نده.
-
-ابتدا فقط render و اعتبارسنجی انجام بده:
+بررسی اولیه بدون تغییر سیستم:
 
 ```bash
-python3 scripts/stack.py render
-python3 scripts/stack.py validate
-python3 -m unittest discover -s tests -v
+sudo python3 scripts/installer.py --check
 ```
 
-برای اجرای مستقل ماژول‌ها، شناسهٔ هر نمونه از نام فایل‌های `aether/instances/*.json` گرفته می‌شود:
+روی Ubuntu تازه‌ای که Docker هنوز نصب نشده، می‌توان پیش‌نیازها را نیز با همان نصب‌کننده آماده کرد. این گزینه فقط در نبود Docker پذیرفته می‌شود و هرگز Docker موجود را ارتقا یا جایگزین نمی‌کند:
 
 ```bash
-# فقط نمونهٔ H2
-python3 scripts/stack.py up h2
-
-# فقط نمونهٔ Psiphon
-python3 scripts/stack.py up psiphon
-
-# فقط پنل 3x-ui
-python3 scripts/stack.py up panel
-
-# دو نمونهٔ Aether و پنل با هم
-python3 scripts/stack.py up h2 psiphon panel
-
-# همهٔ ماژول‌ها
-python3 scripts/stack.py up --all
+sudo python3 scripts/installer.py --with-prerequisites --modules h2 psiphon panel
 ```
 
-برای سازگاری با رفتار قبلی، `python3 scripts/stack.py up` همچنان تمام نمونه‌های Aether (بدون پنل) را اجرا می‌کند و `up --panel` تمام نمونه‌های Aether به‌علاوهٔ پنل را اجرا می‌کند.
-
-توقف و راه‌اندازی مجدد نیز به‌صورت هدفمند انجام می‌شود و داده‌های runtime را حذف نمی‌کند:
+اگر Docker از قبل نصب و آماده است، گزینهٔ `--with-prerequisites` را حذف کن:
 
 ```bash
-python3 scripts/stack.py stop h2
-python3 scripts/stack.py restart panel
-python3 scripts/stack.py stop --all
+sudo python3 scripts/installer.py --modules h2 panel
 ```
 
-`stop` و `restart` به هدف صریح یا `--all` نیاز دارند؛ هیچ‌کدام داده‌ها، volumeها یا فایل‌های runtime را حذف نمی‌کنند.
+برای انتخاب تعاملی ماژول‌ها:
 
-این دستورها فقط برای نصب تمیز روی سرور جدید نوشته شده‌اند. روی سروری که پروژهٔ دیگری با نام کانتینرهای یکسان دارد، قبل از استفاده باید نام پروژه/کانتینرها و پورت‌ها بررسی شوند.
+```bash
+sudo python3 scripts/installer.py
+```
+
+برای نصب همهٔ نمونه‌های Aether و پنل:
+
+```bash
+sudo python3 scripts/installer.py --all
+```
+
+شناسه‌های Aether به‌صورت خودکار از فایل‌های `aether/instances/*.json` خوانده می‌شوند؛ `panel` ماژول اختیاری 3x-ui/Xray است. نصب‌کننده پیش از استقرار، پیش‌نیازها، فایل‌های manifest و digest نسخه‌ها را بررسی می‌کند، Compose را render و validate می‌کند و برای ادامه تأیید دقیق می‌خواهد. اگر نام کانتینری از قبل متعلق به پروژه یا مسیر دیگری باشد، نصب متوقف می‌شود.
+
+در صورت نبودن `.env`، نصب‌کننده یک مسیر تصادفی و خصوصی برای `XUI_INIT_WEB_BASE_PATH` می‌سازد و مجوز فایل را `0600` قرار می‌دهد. `.env` موجود را بازنویسی نمی‌کند. مقدار مسیر محرمانه را در Git یا خروجی ترمینال قرار نده.
+
+این ابزار فایروال، SSH، DNS، کاربران سیستم، دیتابیس پنل یا گواهی‌های میزبان را تغییر نمی‌دهد. پس از استقرار Aether، سلامت و خروجی واقعی هر نمونه را با `scripts/operations.py health` بررسی کن. برای پنل با `network_mode: host`، پیش از بازکردن هر پورت، فایروال و پورت‌های موردنیاز را جداگانه بررسی کن.
 
 ## حفظ SNI سفارشی از پروژهٔ فعلی
 

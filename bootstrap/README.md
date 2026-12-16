@@ -34,3 +34,20 @@ Docker's networking rules can interact with UFW. Review the firewall design befo
 containers with published ports.
 
 Official installation reference: <https://docs.docker.com/engine/install/ubuntu/>
+
+## First-deploy installer
+
+After cloning the repository, use `scripts/installer.py` to select and deploy modules:
+
+```bash
+sudo python3 scripts/installer.py --check
+sudo python3 scripts/installer.py --modules h2 panel
+```
+
+For a fresh Ubuntu 24.04 amd64 host without Docker, `--with-prerequisites` can run this bootstrap script first:
+
+```bash
+sudo python3 scripts/installer.py --with-prerequisites --all
+```
+
+The full first-deploy flow currently supports Ubuntu 24.04 amd64 and Python 3.11+. This lower-level prerequisites script still supports Ubuntu 22.04 and 24.04, but on Ubuntu 22.04 a compatible Python 3.11+ must be provided separately. The installer refuses to replace an existing Docker installation or take over containers belonging to another Compose project/checkout.
