@@ -452,7 +452,9 @@ class OperationsTests(unittest.TestCase):
             side_effect=RuntimeError("simulated snapshot failure"),
         ) as snapshot, patch.object(
             operations, "_start_with_image",
-        ) as start, patch.object(
+        )as start, patch.object(
+            operations, "_verify_started_aether",
+        ) as verify, patch.object(
             operations, "restore_snapshot",
         ) as restore:
 
@@ -473,6 +475,7 @@ class OperationsTests(unittest.TestCase):
         start.assert_called_once_with(
             "aether-h2", image, env_file
         )
+        verify.assert_called_once_with("aether-h2")
         restore.assert_not_called()
 
     def test_cmd_restore_keeps_previously_stopped_service_stopped(self):
