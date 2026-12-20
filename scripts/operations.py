@@ -651,53 +651,185 @@ def restore_snapshot(backup_id: str) -> dict[str, Any]:
     metadata, _, archive_path = load_backup(backup_id)
     service = metadata["service"]
     expected_roots = set(_relative_roots(service))
+    required_roots = {
+        path.relative_to(ROOT).as_posix()
+        for path in required_mount_roots(service)
+    }
+
     seen: set[str] = set()
+    member_types: dict[str, str] = {}
 
-    with tarfile.open(archive_path, mode="r:gz") as archive:
-        members = archive.getmembers()
-        for member in members:
-            pure = PurePosixPath(member.name)
-            if pure.is_absolute() or not pure.parts or ".." in pure.parts:
-                raise OperationsError("Unsafe path found in backup archive")
-            normalized = pure.as_posix().rstrip("/")
-            if not any(normalized == root or normalized.startswith(root + "/") for root in expected_roots):
-                raise OperationsError(f"Unexpected path in backup archive: {member.name}")
-            if normalized in seen:
-                raise OperationsError(f"Duplicate path in backup archive: {member.name}")
-            seen.add(normalized)
-            if member.issym() or member.islnk() or member.isdev() or not (member.isdir() or member.isfile()):
-                raise OperationsError(f"Unsupported file type in backup archive: {member.name}")
+    # Phase 1: Validate the complete archive before deleting anything.
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as archive:
+            members = archive.getmembers()
 
-        # Refuse symlinked parent directories before removing/restoring any data.
-        for relative in expected_roots:
-            destination = ROOT / relative
-            cursor = ROOT
-            for part in Path(relative).parent.parts:
-                cursor = cursor / part
-                if cursor.is_symlink():
-                    raise OperationsError(f"Restore refused: symlink in runtime path: {cursor}")
-            _safe_remove(destination)
+            for member in members:
+                raw_name = member.name
+                normalized_name = raw_name[:-1] if raw_name.endswith("/") else raw_name
 
-        for member in members:
-            relative = PurePosixPath(member.name)
-            destination = ROOT.joinpath(*relative.parts)
-            if member.isdir():
-                destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if (
+                    not normalized_name
+                    or normalized_name.startswith("/")
+                    or "\\" in normalized_name
+                ):
+                    raise OperationsError("Unsafe path found in backup archive")
+
+                parts = normalized_name.split("/")
+                if any(part in {"", ".", ".."} for part in parts):
+                    raise OperationsError("Unsafe path found in backup archive")
+
+                pure = PurePosixPath(normalized_name)
+                normalized = pure.as_posix()
+
+                if not any(
+                    normalized == root or normalized.startswith(root + "/")
+                    for root in expected_roots
+                ):
+                    raise OperationsError(
+                        f"Unexpected path in backup archive: {member.name}"
+                    )
+
+                if normalized in seen:
+                    raise OperationsError(
+                        f"Duplicate path in backup archive: {member.name}"
+                    )
+                seen.add(normalized)
+
+                if member.issym() or member.islnk() or member.isdev():
+                    raise OperationsError(
+                        f"Unsupported file type in backup archive: {member.name}"
+                    )
+
+                if not (member.isdir() or member.isfile()):
+                    raise OperationsError(
+                        f"Unsupported file type in backup archive: {member.name}"
+                    )
+
+                if member.size < 0:
+                    raise OperationsError(
+                        f"Invalid file size in backup archive: {member.name}"
+                    )
+
+                member_types[normalized] = (
+                    "dir" if member.isdir() else "file"
+                )
+
+            # Every required mount root must exist as a directory.
+            for root in required_roots:
+                if member_types.get(root) != "dir":
+                    raise OperationsError(
+                        f"Required directory missing or invalid in backup: {root}"
+                    )
+
+            # Optional roots, such as an Aether env file, must be regular files.
+            for root in expected_roots - required_roots:
+                if root in member_types and member_types[root] != "file":
+                    raise OperationsError(
+                        f"Optional file root has an invalid type: {root}"
+                    )
+
+            # A file cannot also be an ancestor directory of another member.
+            for path, kind in member_types.items():
+                parent = PurePosixPath(path).parent
+                while parent.parts:
+                    parent_name = parent.as_posix()
+                    if member_types.get(parent_name) == "file":
+                        raise OperationsError(
+                            f"File/directory conflict in backup archive: {path}"
+                        )
+                    parent = parent.parent
+
+            # Read every regular file completely before touching runtime data.
+            for member in members:
+                if not member.isfile():
+                    continue
+                source = archive.extractfile(member)
+                if source is None:
+                    raise OperationsError(
+                        f"Could not read backup member: {member.name}"
+                    )
+
+                with source:
+                    total = 0
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+
+                if total != member.size:
+                    raise OperationsError(
+                        f"Incomplete file in backup archive: {member.name}"
+                    )
+
+    except OperationsError:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise OperationsError(
+            f"Backup archive validation failed: {exc}"
+        ) from exc
+
+    # Phase 2: Check runtime parent paths before removing existing data.
+    for relative in expected_roots:
+        cursor = ROOT
+        for part in Path(relative).parent.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise OperationsError(
+                    f"Restore refused: symlink in runtime path: {cursor}"
+                )
+
+    # Phase 3: Only now is it safe to remove the previous runtime roots.
+    for relative in expected_roots:
+        _safe_remove(ROOT / relative)
+
+    # Phase 4: Extract the already validated archive.
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as archive:
+            for member in archive.getmembers():
+                relative = PurePosixPath(member.name.rstrip("/"))
+                destination = ROOT.joinpath(*relative.parts)
+
+                if member.isdir():
+                    destination.mkdir(
+                        mode=0o700,
+                        parents=True,
+                        exist_ok=True,
+                    )
+                    try:
+                        os.chmod(destination, 0o700)
+                    except OSError:
+                        pass
+                    continue
+
+                destination.parent.mkdir(
+                    mode=0o700,
+                    parents=True,
+                    exist_ok=True,
+                )
+
+                source = archive.extractfile(member)
+                if source is None:
+                    raise OperationsError(
+                        f"Could not read backup member: {member.name}"
+                    )
+
+                with source, destination.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+
                 try:
-                    os.chmod(destination, 0o700)
+                    os.chmod(destination, member.mode & 0o700 or 0o600)
                 except OSError:
                     pass
-                continue
-            destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            source = archive.extractfile(member)
-            if source is None:
-                raise OperationsError(f"Could not read backup member: {member.name}")
-            with source, destination.open("xb") as target:
-                shutil.copyfileobj(source, target)
-            try:
-                os.chmod(destination, member.mode & 0o700 or 0o600)
-            except OSError:
-                pass
+
+    except OperationsError:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise OperationsError(
+            f"Backup extraction failed: {exc}"
+        ) from exc
+
     return metadata
 
 
@@ -881,14 +1013,38 @@ def _restart_if_stopped(service: str, image: str, env_file: Path) -> None:
 
 
 
-def _ensure_stopped(service: str, env_file: Path) -> dict[str, Any] | None:
-    run_compose(service, ["stop", service], env_file, check=False)
+def _ensure_stopped(service: str, env_file: Path) -> dict[str, Any]:
     current = inspect_container_optional(service)
-    if current is not None:
-        validate_container_scope(service, current)
-        if _container_running(current):
-            raise OperationsError(f"Could not stop {service}; runtime data was not changed")
-    return current
+
+    if current is None:
+        raise OperationsError(
+            f"{service} container does not exist; refusing to continue"
+        )
+
+    # Validate ownership before issuing any Docker command.
+    validate_container_scope(service, current)
+
+    # No need to stop an already-stopped container.
+    if not _container_running(current):
+        return current
+
+    run_compose(service, ["stop", service], env_file, check=False)
+
+    stopped = inspect_container_optional(service)
+
+    if stopped is None:
+        raise OperationsError(
+            f"{service} disappeared while stopping; refusing to continue"
+        )
+
+    validate_container_scope(service, stopped)
+
+    if _container_running(stopped):
+        raise OperationsError(
+            f"Could not stop {service}; runtime data was not changed"
+        )
+
+    return stopped
 
 
 def _verify_started_aether(service: str) -> None:
@@ -920,7 +1076,24 @@ def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: 
     current_image = ((current or {}).get("Config") or {}).get("Image")
     if not isinstance(current_image, str):
         raise OperationsError("Could not identify the failed container image; refusing to restore data")
-    safety = create_snapshot(service, current_image, "pre-auto-rollback")
+    try:
+        safety = create_snapshot(service, current_image, "pre-auto-rollback")
+    except Exception as snapshot_error:
+        try:
+            _start_with_image(service, current_image, env_file)
+            _verify_started_aether(service)
+        except Exception as recovery_error:
+            raise OperationsError(
+                f"Safety snapshot failed: {snapshot_error}; "
+                f"failed to restart {service} on its current image: {recovery_error}. "
+                "Runtime data was not restored."
+            ) from snapshot_error
+
+        raise OperationsError(
+            f"Safety snapshot failed: {snapshot_error}. "
+            f"{service} was restarted on its current image; "
+            "no runtime data was restored."
+        ) from snapshot_error
     try:
         restore_snapshot(backup_id)
         _start_with_image(service, previous_image, env_file)
@@ -992,18 +1165,41 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
     if was_running:
         try:
             run_compose(service, ["stop", service], env_file)
-        except Exception:
+        except Exception as stop_error:
             try:
                 _restart_if_stopped(service, current_image, env_file)
             except Exception as recovery_error:
-                print(f"Could not verify/restart {service} after stop failure: {recovery_error}", file=sys.stderr)
+                message = (
+                    f"Failed to stop {service}: {stop_error}. "
+                    f"Recovery restart also failed: {recovery_error}. "
+                    "Inspect the service state before further operations."
+                )
+                print(message, file=sys.stderr)
+                raise OperationsError(message) from recovery_error
             raise
 
     try:
         safety = create_snapshot(service, current_image, "pre-restore")
-    except Exception:
+    except Exception as snapshot_error:
         if was_running:
-            _start_with_image(service, current_image, env_file)
+            try:
+                _start_with_image(service, current_image, env_file)
+                recovered = inspect_container(service)
+                if not _container_running(recovered):
+                    raise OperationsError(
+                        "Service did not return to running state"
+                    )
+                if service.startswith("aether-"):
+                    _verify_started_aether(service)
+            except Exception as recovery_error:
+                message = (
+                    f"Safety snapshot creation failed: {snapshot_error}. "
+                    f"Restart recovery also failed: {recovery_error}. "
+                    "No requested restore was performed. "
+                    "Inspect the service state before further operations."
+                )
+                print(message, file=sys.stderr)
+                raise OperationsError(message) from recovery_error
         raise
 
     try:
@@ -1033,9 +1229,26 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
                 if service.startswith("aether-"):
                     _verify_started_aether(service)
         except Exception as recovery_error:
-            print(f"SAFETY RESTORE ALSO FAILED: {recovery_error}", file=sys.stderr)
-            print(f"Preserve both backups: requested={args.backup_id}, safety={safety['backup_id']}", file=sys.stderr)
-        raise OperationsError("Backup restore did not complete") from restore_error
+            print(
+                f"SAFETY RESTORE ALSO FAILED: {recovery_error}",
+                file=sys.stderr,
+            )
+            print(
+                f"Preserve both backups: requested={args.backup_id}, "
+                f"safety={safety['backup_id']}",
+                file=sys.stderr,
+            )
+            raise OperationsError(
+                f"Backup restore failed: {restore_error}. "
+                f"Safety recovery also failed: {recovery_error}. "
+                f"Preserve both backups: requested={args.backup_id}, "
+                f"safety={safety['backup_id']}."
+            ) from recovery_error
+
+        raise OperationsError(
+            f"Backup restore failed: {restore_error}. "
+            "The original safety snapshot was restored."
+        ) from restore_error
 
     print(f"Restored {service} from backup {args.backup_id}")
     print(f"Pre-restore safety snapshot: {safety['backup_id']}")
@@ -1293,12 +1506,60 @@ def cmd_rollback_release(args: argparse.Namespace) -> int:
     for service in updated_services:
         env_file = env_files[service]
         _ensure_stopped(service, env_file)
+
         try:
-            safety = create_snapshot(service, candidate_ref, "pre-release-rollback")
-            safety_by_service[service] = safety["backup_id"]
-        finally:
+            safety = create_snapshot(
+                service, candidate_ref, "pre-release-rollback"
+            )
+            safety_backup_id = safety.get("backup_id")
+            if not isinstance(safety_backup_id, str) or not safety_backup_id:
+                raise OperationsError(
+                    f"Invalid safety snapshot metadata for {service}"
+                )
+            safety_by_service[service] = safety_backup_id
+
+        except Exception as snapshot_error:
+            try:
+                _start_with_image(service, candidate_ref, env_file)
+                _verify_started_aether(service)
+            except Exception as restart_error:
+                raise OperationsError(
+                    f"Safety snapshot failed for {service}: {snapshot_error}; "
+                    f"restart also failed: {restart_error}. "
+                    "No previous-release data was restored. "
+                    "Preserve all existing backups."
+                ) from snapshot_error
+
+            raise OperationsError(
+                f"Safety snapshot failed for {service}: {snapshot_error}. "
+                f"{service} was restarted on the candidate image; "
+                "no previous-release data was restored."
+            ) from snapshot_error
+
+        try:
             _start_with_image(service, candidate_ref, env_file)
             _verify_started_aether(service)
+        except Exception as restart_error:
+            try:
+                _recover_from_safety_snapshot(
+                    service,
+                    safety_backup_id,
+                    candidate_ref,
+                    env_file,
+                )
+            except Exception as recovery_error:
+                raise OperationsError(
+                    f"{service} failed to restart after its safety snapshot: "
+                    f"{restart_error}; safety recovery also failed: "
+                    f"{recovery_error}. Preserve safety backup "
+                    f"{safety_backup_id}."
+                ) from restart_error
+
+            raise OperationsError(
+                f"{service} failed to restart after its safety snapshot: "
+                f"{restart_error}. Runtime was recovered from safety backup "
+                f"{safety_backup_id}. Release rollback did not begin."
+            ) from restart_error
 
     try:
         for service in updated_services:
@@ -1330,11 +1591,54 @@ def cmd_rollback_release(args: argparse.Namespace) -> int:
         print("Preserve all pre-update and pre-release-rollback backups.", file=sys.stderr)
         raise OperationsError("Release rollback did not complete; the active lock was not changed") from rollback_error
 
-    for service, (metadata, metadata_path) in backups_by_service.items():
-        metadata["update_result"] = "rolled-back"
-        metadata["rolled_back_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        metadata["release_rollback_safety_backup_id"] = safety_by_service[service]
-        write_metadata(metadata_path, metadata)
+    original_metadata = {
+        service: dict(metadata)
+        for service, (metadata, _) in backups_by_service.items()
+    }
+
+    attempted_writes: list[str] = []
+
+    try:
+        for service, (_, metadata_path) in backups_by_service.items():
+            updated_metadata = dict(original_metadata[service])
+            updated_metadata["update_result"] = "rolled-back"
+            updated_metadata["rolled_back_at"] = datetime.now(
+                timezone.utc
+            ).isoformat(timespec="seconds")
+            updated_metadata["release_rollback_safety_backup_id"] = (
+                safety_by_service[service]
+            )
+
+            # Include the current file in recovery even if write_metadata
+            # fails after replacing it.
+            attempted_writes.append(service)
+            write_metadata(metadata_path, updated_metadata)
+
+    except Exception as metadata_error:
+        recovery_errors: list[str] = []
+
+        for service in reversed(attempted_writes):
+            try:
+                _, metadata_path = backups_by_service[service]
+                write_metadata(metadata_path, original_metadata[service])
+            except Exception as recovery_error:
+                recovery_errors.append(
+                    f"{service}: {recovery_error}"
+                )
+
+        if recovery_errors:
+            raise OperationsError(
+                "Release rollback completed, but metadata finalization "
+                f"failed: {metadata_error}. Metadata recovery was "
+                "incomplete: " + " | ".join(recovery_errors)
+                + ". Preserve all backups and inspect metadata files."
+            ) from metadata_error
+
+        raise OperationsError(
+            "Release rollback completed successfully, but metadata "
+            f"finalization failed: {metadata_error}. "
+            "Original metadata was restored."
+        ) from metadata_error
 
     print(f"Rolled back {len(updated_services)} Aether instance(s) to {previous_ref}")
     print("Every supplied backup and pre-release safety snapshot was retained.")

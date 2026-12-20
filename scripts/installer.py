@@ -30,6 +30,10 @@ BOOTSTRAP_SCRIPT = ROOT / "bootstrap" / "install-prerequisites.sh"
 BASE_PATH_KEY = "XUI_INIT_WEB_BASE_PATH"
 BASE_PATH_PLACEHOLDER = "REPLACE_WITH_A_LONG_RANDOM_PATH"
 MIN_COMPOSE_VERSION = (2, 24)
+PANEL_DEFAULT_PORT = 2053
+SUBSCRIPTION_DEFAULT_PORT = 2096
+XRAY_API_DEFAULT_PORT = 62789
+XRAY_METRICS_DEFAULT_PORT = 11111
 
 
 class InstallerError(Exception):
@@ -204,6 +208,233 @@ def _inspect_container_labels(container_name: str) -> dict[str, Any] | None:
     except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
         raise InstallerError(f"Unexpected Docker inspect output for {container_name}") from exc
 
+def configured_panel_port(root: Path = ROOT) -> int:
+    env_path = root / ".env"
+    if not env_path.is_file():
+        env_path = root / ".env.example"
+
+    if not env_path.is_file():
+        return PANEL_DEFAULT_PORT
+
+    try:
+        content = env_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InstallerError(f"Cannot read panel environment file: {exc}") from exc
+
+    matches = re.findall(r"(?m)^\s*XUI_PORT\s*=\s*(.*?)\s*$", content)
+    if len(matches) > 1:
+        raise InstallerError("XUI_PORT is defined more than once")
+
+    if not matches:
+        return PANEL_DEFAULT_PORT
+
+    value = matches[0].split("#", 1)[0].strip().strip('"').strip("'")
+    if not value:
+        return PANEL_DEFAULT_PORT
+
+    if not value.isdecimal():
+        raise InstallerError("XUI_PORT must be an integer from 1 to 65535")
+
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise InstallerError("XUI_PORT must be an integer from 1 to 65535")
+
+    return port
+
+
+def _read_host_listening_tcp_ports() -> dict[int, list[str]]:
+    result: dict[int, list[str]] = {}
+
+    for table in ("tcp", "tcp6"):
+        path = Path("/proc/net") / table
+
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError as exc:
+            if table == "tcp":
+                raise InstallerError("Cannot inspect host TCP listeners: /proc/net/tcp is missing") from exc
+            continue
+        except OSError as exc:
+            raise InstallerError(f"Cannot read {path}: {exc}") from exc
+
+        for line in lines[1:]:
+            if not line.strip():
+                continue
+
+            fields = line.split()
+            if len(fields) < 4:
+                raise InstallerError(f"Unexpected entry in {path}")
+
+            if fields[3].upper() != "0A":
+                continue
+
+            try:
+                port = int(fields[1].rsplit(":", 1)[1], 16)
+            except (IndexError, ValueError) as exc:
+                raise InstallerError(f"Cannot parse listening port in {path}") from exc
+
+            result.setdefault(port, []).append(f"{table}:LISTEN")
+
+    return result
+
+
+def _read_docker_published_tcp_ports() -> dict[int, list[str]]:
+    listing = _run_capture(["docker", "container", "ls", "--all", "--quiet"])
+
+    if listing.returncode != 0:
+        raise InstallerError(
+            f"Cannot list Docker containers: {(listing.stderr or listing.stdout).strip()}"
+        )
+
+    container_ids = [line.strip() for line in listing.stdout.splitlines() if line.strip()]
+    if not container_ids:
+        return {}
+
+    inspected = _run_capture(
+        ["docker", "container", "inspect", *container_ids],
+        timeout=30,
+    )
+
+    if inspected.returncode != 0:
+        raise InstallerError(
+            f"Cannot inspect Docker containers: {(inspected.stderr or inspected.stdout).strip()}"
+        )
+
+    try:
+        containers = json.loads(inspected.stdout)
+    except json.JSONDecodeError as exc:
+        raise InstallerError("Unexpected Docker inspect JSON") from exc
+
+    if not isinstance(containers, list):
+        raise InstallerError("Unexpected Docker inspect result")
+
+    found: dict[int, set[str]] = {}
+
+    for container in containers:
+        if not isinstance(container, dict):
+            raise InstallerError("Unexpected Docker container entry")
+
+        name = str(container.get("Name") or "unknown").lstrip("/")
+        state = (container.get("State") or {}).get("Status", "unknown")
+        if state not in {"running","restarting","paused","removing"}:
+            continue
+
+        sources = (
+            (
+                (container.get("HostConfig") or {}).get("PortBindings") or {}
+            ),
+            (
+                (container.get("NetworkSettings") or {}).get("Ports") or {}
+            ),
+        )
+
+        for mappings in sources:
+            if not isinstance(mappings, dict):
+                raise InstallerError(f"Unexpected port mapping in container {name}")
+
+            for container_port, bindings in mappings.items():
+                if container_port.rsplit("/", 1)[-1].lower() != "tcp":
+                    continue
+                if bindings is None:
+                    continue
+
+                if not isinstance(bindings, list):
+                    raise InstallerError(f"Unexpected TCP binding in container {name}")
+
+                for binding in bindings:
+                    if not isinstance(binding, dict):
+                        raise InstallerError(f"Unexpected binding in container {name}")
+
+                    host_port = binding.get("HostPort")
+                    if not host_port:
+                        continue
+
+                    try:
+                        port = int(host_port)
+                    except (TypeError, ValueError) as exc:
+                        raise InstallerError(
+                            f"Invalid published port in container {name}"
+                        ) from exc
+
+                    host_ip = binding.get("HostIp") or "*"
+                    description = (
+                        f"{name} ({state}) publishes "
+                        f"{container_port} on {host_ip}:{port}"
+                    )
+                    found.setdefault(port, set()).add(description)
+
+    return {port: sorted(items) for port, items in found.items()}
+
+
+def check_host_port_conflicts(
+    modules: Sequence[str],
+    root: Path = ROOT,
+    *,
+    include_docker: bool = True,
+) -> None:
+    requested: dict[int, str] = {}
+
+    for module in modules:
+        if module == "panel":
+            module_ports = [
+                (configured_panel_port(root), "3x-ui web panel"),
+                (SUBSCRIPTION_DEFAULT_PORT, "3x-ui subscription server"),
+                (XRAY_API_DEFAULT_PORT, "Xray API"),
+                (XRAY_METRICS_DEFAULT_PORT, "Xray metrics"),
+            ]
+        else:
+            manifest_path = root / "aether" / "instances" / f"{module}.json"
+
+            try:
+                item = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise InstallerError(
+                    f"Cannot read Aether manifest for {module}: {exc}"
+                ) from exc
+
+            port = item.get("host_port") if isinstance(item, dict) else None
+            if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+                raise InstallerError(f"Invalid host_port in {manifest_path.name}")
+
+            module_ports = [(port, f"Aether {module}")]
+
+        for port, label in module_ports:
+            if port in requested:
+                raise InstallerError(
+                    f"Internal port conflict: {requested[port]} and {label} "
+                    f"both require TCP/{port}"
+                )
+            requested[port] = label
+
+    host_ports = _read_host_listening_tcp_ports()
+    docker_ports = _read_docker_published_tcp_ports() if include_docker else {}
+
+    conflicts = []
+
+    for port, label in requested.items():
+        if port in host_ports:
+            conflicts.append(
+                f"{label} requires TCP/{port}, already listening on host "
+                f"({', '.join(host_ports[port])})"
+            )
+
+        if port in docker_ports:
+            conflicts.append(
+                f"{label} requires TCP/{port}, already published by Docker: "
+                f"{'; '.join(docker_ports[port])}"
+            )
+
+    if conflicts:
+        raise InstallerError(
+            "Host port conflict(s) detected. Deployment stopped:\n - "
+            + "\n - ".join(conflicts)
+        )
+
+    print(
+        "OK      requested host TCP ports are available: "
+        + ", ".join(str(port) for port in sorted(requested))
+    )
+
 
 def check_container_conflicts(modules: Sequence[str], root: Path = ROOT) -> None:
     for module in modules:
@@ -299,6 +530,8 @@ def _stack_command(*arguments: str) -> list[str]:
 
 def deploy(modules: Sequence[str], root: Path = ROOT) -> None:
     selected = list(modules)
+    check_container_conflicts(selected,root)
+    check_host_port_conflicts(selected,root)
     created = ensure_env(root)
     if created:
         print("Created .env with a fresh private XUI_INIT_WEB_BASE_PATH (value hidden).")
@@ -342,14 +575,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             if missing:
                 for item in missing:
                     print(f"MISSING {item}")
-                print("Check completed: prerequisites are incomplete. No files or containers were changed.")
+                print("check completed: prerequisites are incomplete. No files or containers were changed.")
                 return 2
             if ENV_FILE.exists():
                 validate_existing_env()
                 print("OK      existing .env is valid (contents hidden)")
             else:
                 print("INFO    .env will be generated securely after deployment confirmation")
-            print("Check completed: platform, manifests, lockfile, and prerequisites are ready. No changes were made.")
+            print("check completed: platform, manifests, lockfile, and prerequisites are ready. No changes were made.")
             return 0
         if os.geteuid() != 0:
             raise InstallerError("Deployment changes the host; run with sudo")
@@ -365,30 +598,58 @@ def main(argv: Sequence[str] | None = None) -> int:
                 selected = interactive_selection(available)
 
         if args.with_prerequisites:
-                run_bootstrap_prerequisites()
+            if shutil.which("docker") is not None:
+                raise InstallerError(
+                    "Docker is already installed; --with-prerequisites is for fresh hosts only"
+                )
+            if not BOOTSTRAP_SCRIPT.is_file():
+                raise InstallerError(f"Missing prerequisite installer: {BOOTSTRAP_SCRIPT}")
+            if shutil.which("podman") is not None:
+                raise InstallerError(
+                    "Podman is installed; refusing fresh-host bootstrap on this host."
+                )
 
-        missing = check_prerequisites()
-        if missing:
-                raise InstallerError("Missing prerequisites: " + "; ".join(missing) + ". Run --check or use --with-prerequisites on a fresh host.")
-        scheck_container_conflicts(selected)
-        # Verify .env now, without creating or altering it before the user's approval.
-        existing_env = validate_existing_env()
-        _run_visible(_stack_command("render"))
-        validate_env = ENV_FILE if existing_env else ENV_EXAMPLE
-        if not validate_env.is_file():
-            raise InstallerError("Neither .env nor .env.example exists")
-        # Compose validation uses stack.py's config command; .env.example is used
-        # for preflight when no private .env exists yet.
-        _run_visible(_stack_command("validate"))
+            check_host_port_conflicts(selected, include_docker=False)
+        else:
+            missing = check_prerequisites()
+            if missing:
+                    raise InstallerError("Missing prerequisites: " + "; ".join(missing) + ". Run --check or use --with-prerequisites on a fresh host.")
+            check_container_conflicts(selected)
+            check_host_port_conflicts(selected)
+            # Verify .env now, without creating or altering it before the user's approval.
+            existing_env = validate_existing_env()
+            _run_visible(_stack_command("render"))
+            validate_env = ENV_FILE if existing_env else ENV_EXAMPLE
+            if not validate_env.is_file():
+                raise InstallerError("Neither .env nor .env.example exists")
+            # Compose validation uses stack.py's config command; .env.example is used
+            # for preflight when no private .env exists yet.
+            _run_visible(_stack_command("validate"))
         printable = ", ".join(selected)
         print("\nDeployment plan:")
         print(f"  Repository: {ROOT}")
         print(f"  Modules:    {printable}")
+        if args.with_prerequisites:
+            print("  Host changes: install base packages and Docker Engine")
         print("  Existing unrelated containers will not be replaced.")
-        confirmation = input(f"Type exactly 'DEPLOY {printable}' to continue: ").strip()
-        if confirmation != f"DEPLOY {printable}":
+        action = "INSTALL PREREQUISITES AND DEPLOY" if args.with_prerequisites else "DEPLOY"
+        expected = f"{action} {printable}"
+        confirmation = input(f"Type exactly '{expected}' to continue: ").strip()
+        if confirmation != expected:
             print("Cancelled. No application containers were changed.")
             return 1
+        if args.with_prerequisites:
+            run_bootstrap_prerequisites()
+            missing = check_prerequisites()
+            if missing:
+                raise InstallerError(
+                    "Prerequisites remain incomplete after bootstrap: " + "; ".join(missing)
+                )
+            check_container_conflicts(selected)
+            check_host_port_conflicts(selected)
+            validate_existing_env()
+            _run_visible(_stack_command("render"))
+            _run_visible(_stack_command("validate"))
         deploy(selected)
         return 0
     except InstallerError as exc:

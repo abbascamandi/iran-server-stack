@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS) not in sys.path:
@@ -188,12 +188,207 @@ class InstallerTests(unittest.TestCase):
                 installer.ensure_env(root, token_factory=lambda: "short")
             self.assertFalse((root / ".env").exists())
 
+    def test_docker_port_check_ignores_stopped_containers(self):
+        containers = [
+            {
+                "Name": "/running-container",
+                "State": {"Status": "running"},
+                "HostConfig": {
+                    "PortBindings": {
+                        "80/tcp": [
+                            {"HostIp": "0.0.0.0", "HostPort": "19001"}
+                        ]
+                    }
+                },
+                "NetworkSettings": {"Ports": {}},
+            },
+            {
+                "Name": "/stopped-container",
+                "State": {"Status": "exited"},
+                "HostConfig": {
+                    "PortBindings": {
+                        "80/tcp": [
+                            {"HostIp": "0.0.0.0", "HostPort": "19002"}
+                        ]
+                    }
+                },
+                "NetworkSettings": {"Ports": {}},
+            },
+        ]
+
+        listing = Mock(
+            returncode=0,
+            stdout="container1\ncontainer2\n",
+            stderr="",
+        )
+        inspected = Mock(
+            returncode=0,
+            stdout=installer.json.dumps(containers),
+            stderr="",
+        )
+
+        with patch.object(
+            installer,
+            "_run_capture",
+            side_effect=[listing, inspected],
+        ):
+            result = installer._read_docker_published_tcp_ports()
+
+        self.assertIn(19001, result)
+        self.assertNotIn(19002, result)
+        self.assertIn("running-container", result[19001][0])
+
+    def test_port_check_rejects_host_listener(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, ("h2",))
+
+            with patch.object(
+                installer,
+                "_read_host_listening_tcp_ports",
+                return_value={19001: ["tcp:LISTEN"]},
+            ), patch.object(
+                installer,
+                "_read_docker_published_tcp_ports",
+                return_value={},
+            ):
+                with self.assertRaisesRegex(
+                    installer.InstallerError,
+                    "already listening on host",
+                ):
+                    installer.check_host_port_conflicts(["h2"], root)
+
+    def test_port_check_rejects_docker_published_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, ("h2",))
+
+            with patch.object(
+                installer,
+                "_read_host_listening_tcp_ports",
+                return_value={},
+            ), patch.object(
+                installer,
+                "_read_docker_published_tcp_ports",
+                return_value={
+                    19001: ["other-container publishes 80/tcp on 0.0.0.0:19001"]
+                },
+            ):
+                with self.assertRaisesRegex(
+                    installer.InstallerError,
+                    "already published by Docker",
+                ):
+                    installer.check_host_port_conflicts(["h2"], root)
+
+    def test_port_check_rejects_internal_module_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, ("h2",))
+
+            manifest = root / "aether" / "instances" / "h2.json"
+            manifest.write_text(
+                '{"id":"h2","host_port":2053}',
+                encoding="utf-8",
+            )
+
+            with patch.object(
+                installer,
+                "_read_host_listening_tcp_ports",
+            ) as host_ports, patch.object(
+                installer,
+                "_read_docker_published_tcp_ports",
+            ) as docker_ports:
+                with self.assertRaisesRegex(
+                    installer.InstallerError,
+                    "Internal port conflict",
+                ):
+                    installer.check_host_port_conflicts(["h2", "panel"], root)
+
+                host_ports.assert_not_called()
+                docker_ports.assert_not_called()
+
+    def test_panel_port_check_rejects_subscription_listener(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, ("h2",))
+
+            with patch.object(
+                installer,
+                "_read_host_listening_tcp_ports",
+                return_value={2096: ["tcp:LISTEN"]},
+            ), patch.object(
+                installer,
+                "_read_docker_published_tcp_ports",
+                return_value={},
+            ):
+                with self.assertRaisesRegex(
+                    installer.InstallerError,
+                    "already listening on host",
+                ):
+                    installer.check_host_port_conflicts(["panel"], root)
+
     def test_parser_supports_modules_all_and_check(self):
         parser = installer.build_parser()
         self.assertEqual(parser.parse_args(["--modules", "h2", "panel"]).modules, ["h2", "panel"])
         self.assertTrue(parser.parse_args(["--all"]).all)
         self.assertTrue(parser.parse_args(["--check"]).check)
 
+    def test_cancelled_bootstrap_does_not_run_bootstrap_or_deploy(self):
+        with patch.object(installer, "check_platform", return_value="24.04"), \
+             patch.object(installer, "load_modules", return_value=["h2", "psiphon", "panel"]), \
+             patch.object(installer, "validate_lock"), \
+             patch.object(installer.os, "geteuid", return_value=0), \
+             patch.object(installer.shutil, "which", return_value=None), \
+             patch.object(installer, "run_bootstrap_prerequisites") as bootstrap, \
+             patch.object(installer, "deploy") as deploy, \
+             patch.object(installer, "check_host_port_conflicts"), \
+             patch("builtins.input", return_value="CANCEL"):
+
+            result = installer.main(["--with-prerequisites", "--modules", "h2"])
+
+        self.assertEqual(result, 1)
+        bootstrap.assert_not_called()
+        deploy.assert_not_called()
+
+    def test_confirmed_bootstrap_runs_after_confirmation(self):
+        events = []
+
+        with patch.object(installer, "check_platform", return_value="24.04"), \
+             patch.object(installer, "load_modules", return_value=["h2", "psiphon", "panel"]), \
+             patch.object(installer, "validate_lock"), \
+             patch.object(installer.os, "geteuid", return_value=0), \
+             patch.object(installer.shutil, "which", return_value=None), \
+             patch.object(installer, "run_bootstrap_prerequisites",
+                          side_effect=lambda: events.append("bootstrap")), \
+             patch.object(installer, "check_prerequisites",
+                          side_effect=lambda: events.append("prerequisites") or []), \
+             patch.object(installer, "check_container_conflicts",
+                          side_effect=lambda modules: events.append("conflicts")), \
+             patch.object(installer, "check_host_port_conflicts"), \
+             patch.object(installer, "validate_existing_env",
+                          side_effect=lambda: events.append("env") or False), \
+             patch.object(installer, "_run_visible",
+                          side_effect=lambda command: events.append("compose")), \
+             patch.object(installer, "deploy",
+                          side_effect=lambda modules: events.append("deploy")), \
+             patch("builtins.input",
+                   side_effect=lambda prompt:
+                   events.append("confirmation") or
+                   "INSTALL PREREQUISITES AND DEPLOY h2"):
+
+            result = installer.main(["--with-prerequisites", "--modules", "h2"])
+
+        self.assertEqual(result, 0)
+        self.assertEqual(events, [
+            "confirmation",
+            "bootstrap",
+            "prerequisites",
+            "conflicts",
+            "env",
+            "compose",
+            "compose",
+            "deploy",
+        ])
 
 if __name__ == "__main__":
     unittest.main()
