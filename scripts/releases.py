@@ -71,7 +71,7 @@ def resolve_digest(image_repository: str, tag: str) -> str:
     return match.group(1)
 
 
-def collect(mode: str, dry_only_locked: bool = False) -> dict[str, Any]:
+def collect() -> dict[str, Any]:
     policy = read_json(POLICY_FILE)
     current = read_json(LOCK_FILE)
     candidate = json.loads(json.dumps(current))
@@ -261,7 +261,7 @@ def main() -> int:
             return 0
         if args.component:
             raise ReleaseError("component is only valid with the promote command")
-        candidate = collect(args.command)
+        candidate = collect()
         if args.command == "stage":
             CANDIDATE_FILE.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
             try:

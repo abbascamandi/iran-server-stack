@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -66,12 +67,27 @@ def build_fragment() -> dict[str, Any]:
 def render(output: Path = OUTPUT) -> Path:
     fragment = build_fragment()
     output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    output.write_text(json.dumps(fragment, indent=2) + "\n", encoding="utf-8")
+
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{output.name}.",
+        suffix=".tmp",
+        dir=output.parent,
+    )
+
     try:
-        os.chmod(output.parent, 0o700)
-        os.chmod(output, 0o600)
-    except OSError:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(fragment, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        os.chmod(temporary_name, 0o600)
+        os.replace(temporary_name, output)
+
+    finally:
+        if os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+
     return output
 
 
@@ -81,7 +97,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         result = render(args.output.resolve())
-        fragment = build_fragment()
+        fragment = json.loads(result.read_text(encoding="utf-8"))
         print(f"Rendered {result}")
         print(f"Generated Aether outbounds: {len(fragment['outbounds'])}")
         print("No 3x-ui database, Xray process, or container was changed.")
