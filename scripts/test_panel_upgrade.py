@@ -186,7 +186,7 @@ def main() -> int:
                 raise RuntimeError("Certificate state was not restored from the pre-update snapshot")
 
             rollback_name = f"xui-upgrade-rollback-{os.getpid()}"
-            start_panel(rollback_name, baseline_image, runtime)
+            start_panel(rollback_name, baseline_image, runtime, base_path=private_path)
             stop_panel(rollback_name)
             verify_database(db_path)
             print("PASS: rollback restored the old database, ACME state, certificates, and v3.11.0 startup.")
