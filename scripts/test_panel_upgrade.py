@@ -24,7 +24,7 @@ import panel_settings  # noqa: E402
 import stack  # noqa: E402
 
 REPOSITORY = stack.load_lock()["components"]["x-ui"]["repository"]
-BASELINE_TAG = "v3.11.0"
+BASELINE_IMAGE_DIGEST = "sha256:1628adbd9bed680d25d6f714bef4a20f132105f4612ea294952f6665dad32e5b"
 CANDIDATE = stack.load_lock()["components"]["x-ui"]
 PANEL_PORT = 2053
 SUB_PORT = 18443
@@ -39,18 +39,6 @@ def run(command: list[str], *, check: bool = True, timeout: int = 90) -> str:
         detail = (result.stderr or result.stdout or "").strip().splitlines()
         raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(command[:3])}: {detail[-1][:240] if detail else 'no detail'}")
     return result.stdout.strip()
-
-
-def image_for_tag(tag: str) -> str:
-    tagged = f"{REPOSITORY}:{tag}"
-    run(["docker", "pull", tagged], timeout=300)
-    digests = json.loads(run(["docker", "image", "inspect", tagged, "--format", "{{json .RepoDigests}}"]))
-    if not isinstance(digests, list):
-        raise RuntimeError(f"Could not resolve digest for {tagged}")
-    for ref in digests:
-        if isinstance(ref, str) and ref.startswith(REPOSITORY + "@sha256:"):
-            return ref
-    raise RuntimeError(f"No trusted repository digest found for {tagged}")
 
 
 def host_port(container_name: str, port: int) -> int:
@@ -139,8 +127,9 @@ def main() -> int:
     if not CANDIDATE.get("image", "").startswith(REPOSITORY + "@sha256:"):
         raise RuntimeError("Candidate image must be digest-pinned in versions.lock.json")
 
-    baseline_image = image_for_tag(BASELINE_TAG)
+    baseline_image = f"{REPOSITORY}@{BASELINE_IMAGE_DIGEST}"
     candidate_image = CANDIDATE["image"]
+    run(["docker", "pull", baseline_image], timeout=300)
     run(["docker", "pull", candidate_image], timeout=300)
 
     with tempfile.TemporaryDirectory(prefix="xui-upgrade-rollback-") as temporary:
@@ -159,10 +148,11 @@ def main() -> int:
         operations.RUNTIME_DIR = runtime
         operations.BACKUP_DIR = root / "backups"
 
+        private_path = secrets.token_urlsafe(36)
         baseline_name = f"xui-upgrade-baseline-{os.getpid()}"
         candidate_name = f"xui-upgrade-candidate-{os.getpid()}"
         try:
-            start_panel(baseline_name, baseline_image, runtime)
+            start_panel(baseline_name, baseline_image, runtime, base_path=private_path)
             stop_panel(baseline_name)
             seed_sentinel(db_path)
             verify_database(db_path)
@@ -173,7 +163,6 @@ def main() -> int:
             (runtime / "acme" / "upgrade-fixture.txt").write_text("changed-by-candidate", encoding="utf-8")
             (runtime / "certs" / "upgrade-fixture.txt").write_text("changed-by-candidate", encoding="utf-8")
 
-            private_path = secrets.token_urlsafe(36)
             management_port, subscription_port = start_panel(
                 candidate_name, candidate_image, runtime, base_path=private_path
             )
