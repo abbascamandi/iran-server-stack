@@ -161,7 +161,7 @@ def main() -> int:
             operations.RUNTIME_DIR = runtime_root
             inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
             operations.validate_container_scope("x-ui", inspected)
-            health_status, _health_detail = operations.panel_application_health(
+            health_status, health_detail = operations.panel_application_health(
                 panel_host_port, sub_host_port, db_path, base_path
             )
             if health_status != "HEALTHY":
