@@ -23,8 +23,10 @@ import panel_settings  # noqa: E402
 import stack  # noqa: E402
 
 REPOSITORY = stack.load_lock()["components"]["x-ui"]["repository"]
-BASELINE_IMAGE_DIGEST = "sha256:1628adbd9bed680d25d6f714bef4a20f132105f4612ea294952f6665dad32e5b"
-CANDIDATE = stack.load_lock()["components"]["x-ui"]
+BASELINE_VERSION = "v3.12.0"
+BASELINE_IMAGE_DIGEST = "sha256:5c7afa4188dcc2220b3f8a19993b0a8c8f9ff1804803259d3dad2595bc7c9ed5"
+CANDIDATE_VERSION = "v3.13.0"
+CANDIDATE_IMAGE_DIGEST = "sha256:d67f2c5eaf7e7fb137541cb747ff4879393558dc48c8d8746d085ea151c052b2"
 PANEL_PORT = 2053
 SUB_PORT = 18443
 STARTUP_TIMEOUT = 120
@@ -92,6 +94,77 @@ def stop_panel(name: str) -> None:
     run(["docker", "stop", "--time", "20", name], timeout=35)
 
 
+
+def table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in connection.execute('PRAGMA table_info("' + table + '")')}
+
+
+def insert_fixture_row(connection: sqlite3.Connection, table: str, values: dict[str, object]) -> None:
+    columns = table_columns(connection, table)
+    selected = {key: value for key, value in values.items() if key in columns}
+    if not selected:
+        raise RuntimeError(f"Synthetic fixture table {table} has no expected columns")
+    names = ", ".join('"' + name + '"' for name in selected)
+    placeholders = ", ".join("?" for _ in selected)
+    connection.execute(
+        'INSERT INTO "' + table + '" (' + names + ') VALUES (' + placeholders + ')',
+        tuple(selected.values()),
+    )
+
+
+def seed_synthetic_inbound_and_client(db_path: Path) -> None:
+    """Add disabled, non-routable synthetic records using the initialized v3.12 schema."""
+    with sqlite3.connect(db_path, timeout=10) as connection:
+        insert_fixture_row(connection, "inbounds", {
+            "id": 47001, "user_id": 1, "up": 0, "down": 0, "total": 0,
+            "remark": "CI synthetic migration inbound", "sub_sort_index": 1,
+            "exclude_from_sub": 0, "enable": 0, "expiry_time": 0,
+            "traffic_reset": "never", "traffic_reset_day": 1,
+            "last_traffic_reset_time": 0, "listen": "127.0.0.1", "port": 0,
+            "protocol": "vless",
+            "settings": '{"clients":[],"decryption":"none"}',
+            "stream_settings": '{"network":"tcp","security":"none"}',
+            "tag": "ci-synthetic-upgrade-inbound", "sniffing": '{"enabled":false}',
+            "share_addr_strategy": "node", "share_addr": "", "disable_flow": 0,
+            "origin_node_guid": "",
+        })
+        insert_fixture_row(connection, "clients", {
+            "id": 47002, "email": "ci-upgrade-client@example.invalid",
+            "sub_id": "ci-upgrade-subscription-id",
+            "uuid": "00000000-0000-4000-8000-000000004702",
+            "enable": 1, "total_gb": 0, "expiry_time": 0, "limit_ip": 0,
+            "traffic_reset": "never", "traffic_reset_day": 1,
+            "comment": "Synthetic CI fixture; not a real user",
+            "sync_orphaned_at": 0, "sync_orphaned_by": 0,
+        })
+        insert_fixture_row(connection, "client_inbounds", {
+            "client_id": 47002, "inbound_id": 47001, "flow_override": "",
+        })
+        connection.commit()
+
+
+def verify_synthetic_inbound_and_client(connection: sqlite3.Connection) -> None:
+    inbound = connection.execute(
+        "SELECT remark, port, protocol, tag, enable FROM inbounds WHERE id = 47001"
+    ).fetchone()
+    if inbound != ("CI synthetic migration inbound", 0, "vless", "ci-synthetic-upgrade-inbound", 0):
+        raise RuntimeError("Synthetic inbound was lost or changed during migration/rollback")
+    client = connection.execute(
+        "SELECT email, sub_id, uuid, enable, comment FROM clients WHERE id = 47002"
+    ).fetchone()
+    if client != (
+        "ci-upgrade-client@example.invalid", "ci-upgrade-subscription-id",
+        "00000000-0000-4000-8000-000000004702", 1,
+        "Synthetic CI fixture; not a real user",
+    ):
+        raise RuntimeError("Synthetic client was lost or changed during migration/rollback")
+    relation = connection.execute(
+        "SELECT client_id, inbound_id FROM client_inbounds WHERE client_id = 47002 AND inbound_id = 47001"
+    ).fetchall()
+    if relation != [(47002, 47001)]:
+        raise RuntimeError("Synthetic client-to-inbound association was lost")
+
+
 def verify_database(db_path: Path, *, expect_sentinel: bool = True) -> None:
     with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10) as connection:
         integrity = connection.execute("PRAGMA integrity_check").fetchone()
@@ -107,6 +180,8 @@ def verify_database(db_path: Path, *, expect_sentinel: bool = True) -> None:
         ).fetchall()
         if ports != [(str(SUB_PORT),)]:
             raise RuntimeError("subPort changed or became ambiguous during migration")
+        if expect_sentinel:
+            verify_synthetic_inbound_and_client(connection)
 
 
 
@@ -121,13 +196,10 @@ def seed_sentinel(db_path: Path) -> None:
 
 
 def main() -> int:
-    if CANDIDATE.get("version") != "v3.12.0":
-        raise RuntimeError("This migration fixture is specifically validated for v3.11.0 -> v3.12.0")
-    if not CANDIDATE.get("image", "").startswith(REPOSITORY + "@sha256:"):
-        raise RuntimeError("Candidate image must be digest-pinned in versions.lock.json")
-
     baseline_image = f"{REPOSITORY}@{BASELINE_IMAGE_DIGEST}"
-    candidate_image = CANDIDATE["image"]
+    candidate_image = f"{REPOSITORY}@{CANDIDATE_IMAGE_DIGEST}"
+    if "@sha256:" not in baseline_image or "@sha256:" not in candidate_image:
+        raise RuntimeError("Baseline and candidate images must be digest-pinned")
     run(["docker", "pull", baseline_image], timeout=300)
     run(["docker", "pull", candidate_image], timeout=300)
 
@@ -152,9 +224,10 @@ def main() -> int:
             start_panel(baseline_name, baseline_image, runtime)
             stop_panel(baseline_name)
             seed_sentinel(db_path)
+            seed_synthetic_inbound_and_client(db_path)
             verify_database(db_path)
             before = operations.create_snapshot("x-ui", baseline_image, "pre-update")
-            print("PASS: baseline v3.11.0 started and a consistent pre-update snapshot was created.")
+            print(f"PASS: baseline {BASELINE_VERSION} started and a consistent pre-update snapshot was created.")
 
             # Simulate changes after backup so rollback must restore all three roots.
             (runtime / "acme" / "upgrade-fixture.txt").write_text("changed-by-candidate", encoding="utf-8")
@@ -167,7 +240,7 @@ def main() -> int:
                 raise RuntimeError("Candidate management or subscription listener did not become reachable")
             stop_panel(candidate_name)
             verify_database(db_path)
-            print("PASS: v3.12.0 migrated the v3.11.0 database; both listeners, SQLite integrity, and synthetic data survived.")
+            print(f"PASS: {CANDIDATE_VERSION} migrated the {BASELINE_VERSION} database; both listeners, SQLite integrity, synthetic settings, inbound, client, and their association survived.")
 
             # Restore both the old database and ACME/certificate roots, then boot the old image.
             operations.create_snapshot("x-ui", candidate_image, "pre-rollback")
@@ -181,7 +254,7 @@ def main() -> int:
             start_panel(rollback_name, baseline_image, runtime)
             stop_panel(rollback_name)
             verify_database(db_path)
-            print("PASS: rollback restored the old database, ACME state, certificates, and v3.11.0 startup.")
+            print(f"PASS: rollback restored the old database, ACME state, certificates, synthetic records, and {BASELINE_VERSION} startup.")
             print("PASS: all test data was synthetic and confined to a temporary directory.")
             return 0
         finally:
