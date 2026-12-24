@@ -90,6 +90,17 @@ def start_panel(name: str, image: str, runtime: Path) -> tuple[int, int]:
     return wait_for_panel(name, runtime / "3xui" / "x-ui.db", time.monotonic() + STARTUP_TIMEOUT)
 
 
+
+def make_runtime_readable(runtime: Path, image: str) -> None:
+    """Normalize permissions on disposable container-owned files for host-side snapshotting."""
+    run([
+        "docker", "run", "--rm", "--user", "0:0",
+        "--volume", f"{runtime}:/data",
+        "--entrypoint", "/bin/sh", image,
+        "-c", "chmod -R a+rX /data",
+    ], timeout=90)
+
+
 def stop_panel(name: str) -> None:
     run(["docker", "stop", "--time", "20", name], timeout=35)
 
@@ -239,6 +250,10 @@ def main() -> int:
             if not tcp_open(management_port) or not tcp_open(subscription_port):
                 raise RuntimeError("Candidate management or subscription listener did not become reachable")
             stop_panel(candidate_name)
+            # The candidate image may create root-owned/private maintenance files.
+            # The runtime is disposable synthetic data; make it host-readable so
+            # the real snapshot implementation can archive it as the runner user.
+            make_runtime_readable(runtime, candidate_image)
             verify_database(db_path)
             print(f"PASS: {CANDIDATE_VERSION} migrated the {BASELINE_VERSION} database; both listeners, SQLite integrity, synthetic settings, inbound, client, and their association survived.")
 
