@@ -69,3 +69,25 @@ jobs:
           go test ./internal/web/service
           -run '^(TestMissingGeofiles|TestRestartXrayDownloadsAGeofileItsConfigNamesBeforeStartingTheCore|TestRealCoreRoutesOnAGeofileDownloadedForItsConfig|TestIranServerStackRoutingGeodataNamesBothIranAssets)$'
           -count=1
+
+  panel-subscription-output-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Fetch the exact upstream 3x-ui v3.13.0 source
+        run: git clone --depth 1 --branch v3.13.0 https://github.com/MHSanaei/3x-ui.git "$RUNNER_TEMP/3x-ui-v3.13.0"
+      - name: Build the Xray core used by v3.13.0
+        working-directory: ${{ runner.temp }}/3x-ui-v3.13.0
+        run: go build -o "$RUNNER_TEMP/xray-v3.13.0" github.com/xtls/xray-core/main
+      - name: Test subscription links, flattened JSON, and real client-to-server traffic
+        working-directory: ${{ runner.temp }}/3x-ui-v3.13.0
+        env:
+          XRAY_E2E_BINARY: ${{ runner.temp }}/xray-v3.13.0
+        run: >-
+          go test ./internal/sub
+          -run '^(TestSubJsonServiceVlessFlattened|TestSubJsonServiceVmessFlattened|TestSubJsonServicePasswordOutboundsAreFlat|TestShareLinkGoldenFixtures|TestShadowsocksRealityGeneratedJSONConnects)$'
+          -count=1

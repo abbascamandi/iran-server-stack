@@ -64,6 +64,25 @@ recreating the production container, outbound access to the configured
 geodata source(s) must be available; otherwise the files must be supplied
 through a separately verified, persistent asset path.
 
+## v3.13.0 subscription output and client data path
+
+The separate `panel-subscription-output-compatibility` CI job exercises the
+exact upstream v3.13.0 subscription implementation. It runs focused upstream
+tests for VLESS and VMess JSON output, flat Trojan/Shadowsocks JSON server
+objects, and the golden share-link fixtures. It also builds the exact Xray
+core shipped by that release and runs the upstream end-to-end test
+`TestShadowsocksRealityGeneratedJSONConnects`: the test consumes JSON emitted
+by the panel's subscription generator, starts local Xray server and client
+processes, and verifies that application traffic crosses the generated
+client configuration successfully.
+
+All keys, endpoints, clients, and traffic in that test are synthetic and local
+to the CI runner. This is a release-level compatibility test of the upstream
+subscription generator and Xray core; it does not yet feed the migrated
+temporary SQLite database from `test_panel_upgrade.py` into the subscription
+server. Therefore it must not be interpreted as proof that every migrated
+production inbound/client record renders correctly after upgrade.
+
 ## Other v3.13.0 compatibility notes
 
 - Xray-core 26.12.22 changes XDRIVE transport and the xmc mask wire format.
