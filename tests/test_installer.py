@@ -24,13 +24,14 @@ class InstallerTests(unittest.TestCase):
                 encoding="utf-8",
             )
         (root / "versions.lock.json").write_text(
-            '{"components":{' 
-            '"aether":{"image":"ghcr.io/example/aether@sha256:%s"},' 
+            '{"components":{'
+            '"aether":{"image":"ghcr.io/example/aether@sha256:%s"},'
             '"x-ui":{"image":"ghcr.io/example/panel@sha256:%s"}}}' % ("a" * 64, "b" * 64),
             encoding="utf-8",
         )
         (root / ".env.example").write_text(
-            "# private path\nXUI_INIT_WEB_BASE_PATH=REPLACE_WITH_A_LONG_RANDOM_PATH\n",
+            "# private path\nXUI_INIT_WEB_BASE_PATH=REPLACE_WITH_A_LONG_RANDOM_PATH\n"
+            "XUI_PORT=2053\nXUI_SUB_PORT=18443\n",
             encoding="utf-8",
         )
 
@@ -188,6 +189,63 @@ class InstallerTests(unittest.TestCase):
                 installer.ensure_env(root, token_factory=lambda: "short")
             self.assertFalse((root / ".env").exists())
 
+    def test_configured_subscription_port_uses_default_and_env_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, ("h2",))
+            self.assertEqual(installer.configured_subscription_port(root), 18443)
+
+            (root / ".env").write_text(
+                "XUI_INIT_WEB_BASE_PATH=" + "x" * 48 + "\nXUI_SUB_PORT=19443\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(installer.configured_subscription_port(root), 19443)
+
+    def test_configured_subscription_port_rejects_duplicate_or_invalid_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, ("h2",))
+            env = root / ".env"
+            env.write_text(
+                "XUI_INIT_WEB_BASE_PATH=" + "x" * 48 + "\n"
+                "XUI_SUB_PORT=19443\nXUI_SUB_PORT=19444\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(installer.InstallerError, "defined more than once"):
+                installer.configured_subscription_port(root)
+
+            env.write_text(
+                "XUI_INIT_WEB_BASE_PATH=" + "x" * 48 + "\nXUI_SUB_PORT=65536\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(installer.InstallerError, "integer from 1 to 65535"):
+                installer.configured_subscription_port(root)
+
+    def test_prepare_panel_settings_uses_configured_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, ("h2",))
+            with patch.object(
+                installer.panel_settings,
+                "ensure_subscription_port",
+                return_value=True,
+            ) as prepare:
+                installer.prepare_panel_settings(root)
+            prepare.assert_called_once_with(root / "runtime" / "3xui" / "x-ui.db", 18443)
+
+    def test_deploy_prepares_panel_database_only_when_panel_selected(self):
+        for modules, should_prepare in ((["h2"], False), (["panel"], True)):
+            with self.subTest(modules=modules), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with patch.object(installer, "check_container_conflicts"), \
+                     patch.object(installer, "check_host_port_conflicts"), \
+                     patch.object(installer, "ensure_env", return_value=False), \
+                     patch.object(installer, "prepare_panel_settings") as prepare, \
+                     patch.object(installer, "_run_visible"), \
+                     patch.object(installer, "_run_capture", return_value=Mock(returncode=0, stdout="running")):
+                    installer.deploy(modules, root)
+                self.assertEqual(prepare.called, should_prepare)
+
     def test_docker_port_check_ignores_stopped_containers(self):
         containers = [
             {
@@ -315,7 +373,31 @@ class InstallerTests(unittest.TestCase):
             with patch.object(
                 installer,
                 "_read_host_listening_tcp_ports",
-                return_value={2096: ["tcp:LISTEN"]},
+                return_value={18443: ["tcp:LISTEN"]},
+            ), patch.object(
+                installer,
+                "_read_docker_published_tcp_ports",
+                return_value={},
+            ):
+                with self.assertRaisesRegex(
+                    installer.InstallerError,
+                    "already listening on host",
+                ):
+                    installer.check_host_port_conflicts(["panel"], root)
+
+    def test_panel_port_check_uses_custom_subscription_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, ("h2",))
+            (root / ".env").write_text(
+                "XUI_INIT_WEB_BASE_PATH=" + "x" * 48 + "\nXUI_SUB_PORT=19443\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(
+                installer,
+                "_read_host_listening_tcp_ports",
+                return_value={19443: ["tcp:LISTEN"]},
             ), patch.object(
                 installer,
                 "_read_docker_published_tcp_ports",

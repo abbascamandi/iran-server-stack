@@ -19,6 +19,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+import panel_settings
+
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT_NAME = "iran-server-stack"
 INSTANCES_DIR = ROOT / "aether" / "instances"
@@ -31,7 +33,7 @@ BASE_PATH_KEY = "XUI_INIT_WEB_BASE_PATH"
 BASE_PATH_PLACEHOLDER = "REPLACE_WITH_A_LONG_RANDOM_PATH"
 MIN_COMPOSE_VERSION = (2, 24)
 PANEL_DEFAULT_PORT = 2053
-SUBSCRIPTION_DEFAULT_PORT = 2096
+SUBSCRIPTION_DEFAULT_PORT = 18443
 XRAY_API_DEFAULT_PORT = 62789
 XRAY_METRICS_DEFAULT_PORT = 11111
 
@@ -208,38 +210,47 @@ def _inspect_container_labels(container_name: str) -> dict[str, Any] | None:
     except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
         raise InstallerError(f"Unexpected Docker inspect output for {container_name}") from exc
 
-def configured_panel_port(root: Path = ROOT) -> int:
+def _configured_env_port(key: str, default: int, root: Path = ROOT) -> int:
+    """Read and validate a port from .env, falling back to .env.example."""
     env_path = root / ".env"
     if not env_path.is_file():
         env_path = root / ".env.example"
 
     if not env_path.is_file():
-        return PANEL_DEFAULT_PORT
+        return default
 
     try:
         content = env_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise InstallerError(f"Cannot read panel environment file: {exc}") from exc
 
-    matches = re.findall(r"(?m)^\s*XUI_PORT\s*=\s*(.*?)\s*$", content)
+    matches = re.findall(rf"(?m)^\s*{re.escape(key)}\s*=\s*(.*?)\s*$", content)
     if len(matches) > 1:
-        raise InstallerError("XUI_PORT is defined more than once")
+        raise InstallerError(f"{key} is defined more than once")
 
     if not matches:
-        return PANEL_DEFAULT_PORT
+        return default
 
     value = matches[0].split("#", 1)[0].strip().strip('"').strip("'")
     if not value:
-        return PANEL_DEFAULT_PORT
+        return default
 
     if not value.isdecimal():
-        raise InstallerError("XUI_PORT must be an integer from 1 to 65535")
+        raise InstallerError(f"{key} must be an integer from 1 to 65535")
 
     port = int(value)
     if not 1 <= port <= 65535:
-        raise InstallerError("XUI_PORT must be an integer from 1 to 65535")
+        raise InstallerError(f"{key} must be an integer from 1 to 65535")
 
     return port
+
+
+def configured_panel_port(root: Path = ROOT) -> int:
+    return _configured_env_port("XUI_PORT", PANEL_DEFAULT_PORT, root)
+
+
+def configured_subscription_port(root: Path = ROOT) -> int:
+    return _configured_env_port("XUI_SUB_PORT", SUBSCRIPTION_DEFAULT_PORT, root)
 
 
 def _read_host_listening_tcp_ports() -> dict[int, list[str]]:
@@ -378,7 +389,7 @@ def check_host_port_conflicts(
         if module == "panel":
             module_ports = [
                 (configured_panel_port(root), "3x-ui web panel"),
-                (SUBSCRIPTION_DEFAULT_PORT, "3x-ui subscription server"),
+                (configured_subscription_port(root), "3x-ui subscription server"),
                 (XRAY_API_DEFAULT_PORT, "Xray API"),
                 (XRAY_METRICS_DEFAULT_PORT, "Xray metrics"),
             ]
@@ -528,13 +539,27 @@ def _stack_command(*arguments: str) -> list[str]:
     return [sys.executable, str(STACK_SCRIPT), *arguments]
 
 
+def prepare_panel_settings(root: Path = ROOT) -> None:
+    """Initialize the subscription port only in a fresh 3x-ui database."""
+    database_path = root / "runtime" / "3xui" / "x-ui.db"
+    port = configured_subscription_port(root)
+    try:
+        initialized = panel_settings.ensure_subscription_port(database_path, port)
+    except panel_settings.PanelSettingsError as exc:
+        raise InstallerError(str(exc)) from exc
+    if initialized:
+        print(f"Initialized 3x-ui subscription port in fresh database: TCP/{port}.")
+
+
 def deploy(modules: Sequence[str], root: Path = ROOT) -> None:
     selected = list(modules)
-    check_container_conflicts(selected,root)
-    check_host_port_conflicts(selected,root)
+    check_container_conflicts(selected, root)
+    check_host_port_conflicts(selected, root)
     created = ensure_env(root)
     if created:
         print("Created .env with a fresh private XUI_INIT_WEB_BASE_PATH (value hidden).")
+    if "panel" in selected:
+        prepare_panel_settings(root)
     _run_visible(_stack_command("render"), cwd=root)
     _run_visible(_stack_command("validate"), cwd=root)
     command = _stack_command("up", *selected)
