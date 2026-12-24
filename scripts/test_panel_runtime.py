@@ -21,6 +21,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import panel_settings  # noqa: E402
+import operations  # noqa: E402
 
 CONTAINER_NAME = f"xui-integration-{__import__('os').getpid()}"
 PANEL_CONTAINER_PORT = 2053
@@ -96,8 +97,11 @@ def main() -> int:
     run(["docker", "pull", image], timeout=240)
 
     with tempfile.TemporaryDirectory(prefix="xui-runtime-integration-") as temp:
-        runtime_dir = Path(temp) / "3xui"
-        runtime_dir.mkdir(mode=0o700)
+        runtime_root = Path(temp) / "runtime"
+        runtime_dir = runtime_root / "3xui"
+        runtime_dir.mkdir(mode=0o700, parents=True)
+        for name in ("acme", "certs"):
+            (runtime_root / name).mkdir(mode=0o700)
         db_path = runtime_dir / "x-ui.db"
 
         initialized = panel_settings.ensure_subscription_port(db_path, SUB_CONTAINER_PORT)
@@ -110,9 +114,13 @@ def main() -> int:
         run([
             "docker", "run", "--detach",
             "--name", CONTAINER_NAME,
+            "--label", "com.docker.compose.project=iran-server-stack",
+            "--label", "com.docker.compose.service=x-ui",
             "--publish", "127.0.0.1::2053/tcp",
             "--publish", "127.0.0.1::18443/tcp",
             "--volume", f"{runtime_dir}:/etc/x-ui",
+            "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
+            "--volume", f"{runtime_root / 'certs'}:/root/cert",
             "--env", f"XUI_INIT_WEB_BASE_PATH={base_path}",
             "--env", "XUI_PORT=2053",
             "--env", "TZ=UTC",
@@ -150,9 +158,23 @@ def main() -> int:
             if read_subscription_port(db_path) != str(SUB_CONTAINER_PORT):
                 raise RuntimeError("subPort changed after both listeners became ready")
 
+            operations.RUNTIME_DIR = runtime_root
+            inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
+            operations.validate_container_scope("x-ui", inspected)
+            health_status, health_detail = operations.panel_application_health(
+                PANEL_CONTAINER_PORT,
+                SUB_CONTAINER_PORT,
+                db_path,
+                base_path,
+                panel_probe_port=panel_host_port,
+                subscription_probe_port=sub_host_port,
+            )
+            if health_status != "HEALTHY":
+                raise RuntimeError(f"operations.py panel health check returned {health_status}: {health_detail}")
+
             print("PASS: pinned 3x-ui image started with the installer-prepared database.")
             print("PASS: subPort remained 18443 after application startup/migration.")
-            print("PASS: panel HTTP endpoint and subscription TCP listener became reachable.")
+            print("PASS: operations.py verified container scope, both TCP listeners, read-only subPort, and private panel HTTP route.")
             return 0
         finally:
             subprocess.run(

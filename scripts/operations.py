@@ -430,18 +430,114 @@ def _require_aether_egress(service: str) -> None:
         raise OperationsError(message)
 
 
+
+def _panel_env_value(key: str, default: str, env_file: Path | None = None) -> str:
+    """Read one panel setting without displaying the environment file or secret values."""
+    path = env_file or (stack.ENV_FILE if stack.ENV_FILE.is_file() else stack.ENV_EXAMPLE)
+    if not path.is_file():
+        return default
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise OperationsError("Could not read panel configuration") from exc
+    match = re.search(rf"(?m)^{re.escape(key)}=(.*)$", content)
+    if not match:
+        return default
+    return match.group(1).strip().strip('"').strip("'").strip()
+
+
+def _panel_database_subscription_port(db_path: Path) -> str | None:
+    """Read subPort using SQLite read-only mode; never expose database contents."""
+    from urllib.parse import quote
+    import sqlite3
+
+    if db_path.is_symlink() or not db_path.is_file():
+        return None
+    uri = f"file:{quote(str(db_path))}?mode=ro"
+    try:
+        with sqlite3.connect(uri, uri=True, timeout=3) as connection:
+            rows = connection.execute(
+                "SELECT value FROM settings WHERE key = 'subPort' ORDER BY id"
+            ).fetchall()
+        return str(rows[0][0]) if len(rows) == 1 else None
+    except sqlite3.Error:
+        return None
+
+
+def _panel_http_reachable(port: int, base_path: str, timeout: float = 3.0) -> bool:
+    """Probe only the configured private panel route; never log its path or response."""
+    import http.client
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", base_path):
+        return False
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("GET", f"/{base_path}/")
+        response = connection.getresponse()
+        response.read(1024)
+        return 200 <= response.status < 400
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def panel_application_health(
+    panel_port: int,
+    subscription_port: int,
+    db_path: Path,
+    base_path: str,
+    *,
+    panel_probe_port: int | None = None,
+    subscription_probe_port: int | None = None,
+) -> tuple[str, str]:
+    """Run read-only 3x-ui checks.
+
+    Configured ports are compared with the panel database. Optional probe ports
+    let isolated tests use Docker's published host ports without confusing them
+    with the ports configured inside 3x-ui.
+    """
+    panel_probe_port = panel_port if panel_probe_port is None else panel_probe_port
+    subscription_probe_port = (
+        subscription_port
+        if subscription_probe_port is None
+        else subscription_probe_port
+    )
+    panel_tcp = tcp_listener_open(panel_probe_port)
+    subscription_tcp = tcp_listener_open(subscription_probe_port)
+    if not panel_tcp or not subscription_tcp:
+        missing = []
+        if not panel_tcp:
+            missing.append("management TCP listener")
+        if not subscription_tcp:
+            missing.append("subscription TCP listener")
+        return "DOWN", "unreachable " + " and ".join(missing)
+
+    stored_port = _panel_database_subscription_port(db_path)
+    if stored_port is None:
+        return "UNVERIFIED", "panel database subPort could not be read unambiguously"
+    if stored_port != str(subscription_port):
+        return "DEGRADED", "database subPort does not match the configured subscription port"
+    if not _panel_http_reachable(panel_probe_port, base_path):
+        return "DEGRADED", "panel HTTP endpoint did not return a successful response"
+    return "HEALTHY", (
+        f"management TCP/{panel_port}; subscription TCP/{subscription_port}; "
+        "database subPort matches; panel HTTP endpoint reachable"
+    )
+
+
 def health_one(service: str) -> bool:
     try:
         container = inspect_container_optional(service)
         if container is None:
             if service == "x-ui":
-                print("x-ui: NOT DEPLOYED (optional panel profile)")
+                print("x-ui: UNVERIFIED (optional panel profile is not deployed)")
                 return True
             print(f"{service}: DOWN (container not found)")
             return False
         validate_container_scope(service, container)
-    except OperationsError as exc:
-        print(f"{service}: ERROR: {exc}")
+    except OperationsError:
+        print(f"{service}: UNVERIFIED (container ownership or configuration could not be verified)")
         return False
     state = container.get("State") or {}
     if not state.get("Running"):
@@ -450,32 +546,41 @@ def health_one(service: str) -> bool:
     health = state.get("Health") or {}
     health_status = health.get("Status")
     if health_status == "unhealthy":
-        print(f"{service}: UNHEALTHY (Docker healthcheck)")
+        print(f"{service}: DOWN (Docker healthcheck is unhealthy)")
         return False
-    if service.startswith("aether-"):
-        port = _instance_host_port(service)
-        if not tcp_listener_open(port):
-            print(f"{service}: RUNNING, but TCP listener 127.0.0.1:{port} is not reachable")
+    if service == "x-ui":
+        try:
+            panel_port = int(_panel_env_value("XUI_PORT", "2053"))
+            subscription_port = int(_panel_env_value("XUI_SUB_PORT", "18443"))
+            if not (1 <= panel_port <= 65535 and 1 <= subscription_port <= 65535):
+                raise ValueError
+            base_path = _panel_env_value("XUI_INIT_WEB_BASE_PATH", "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", base_path):
+                raise OperationsError("private panel route is not configured safely")
+        except (ValueError, OperationsError):
+            print("x-ui: UNVERIFIED (panel health-check configuration is invalid or unavailable)")
             return False
-        healthy, detail = verify_aether_egress(service)
-        if not healthy:
-            if _is_transient_egress_failure(detail):
-                print(f"{service}: EGRESS UNVERIFIED; TCP listener reachable, but the external network check failed transiently: {detail}")
-            else:
-                print(f"{service}: DEGRADED; TCP listener reachable, but {detail}")
-            return False
-        suffix = f"127.0.0.1:{port}; {detail}"
-    else:
-        print(
-            "x-ui: RUNNING/UNVERIFIED; no Docker healthcheck or fixed panel health endpoint is configured"
+        status, detail = panel_application_health(
+            panel_port, subscription_port, RUNTIME_DIR / "3xui" / "x-ui.db", base_path
         )
-        return True
-    if health_status:
-        suffix += f"; Docker health={health_status}"
-    else:
-        suffix += "; Docker healthcheck=absent"
+        print(f"x-ui: {status}; {detail}")
+        return status == "HEALTHY"
+    port = _instance_host_port(service)
+    if not tcp_listener_open(port):
+        print(f"{service}: DOWN (TCP listener 127.0.0.1:{port} is not reachable)")
+        return False
+    healthy, detail = verify_aether_egress(service)
+    if not healthy:
+        if _is_transient_egress_failure(detail):
+            print(f"{service}: UNVERIFIED; TCP listener reachable, external egress check failed transiently: {detail}")
+        else:
+            print(f"{service}: DEGRADED; TCP listener reachable, but {detail}")
+        return False
+    suffix = f"127.0.0.1:{port}; {detail}"
+    suffix += f"; Docker health={health_status}" if health_status else "; Docker healthcheck=absent"
     print(f"{service}: HEALTHY; {suffix}")
     return True
+
 
 
 def cmd_health(args: argparse.Namespace) -> int:
