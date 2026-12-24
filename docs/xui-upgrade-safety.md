@@ -14,8 +14,9 @@ records.
 1. The baseline v3.11.0 container can initialize and open the test database.
 2. The manager's real snapshot implementation captures the panel database,
    ACME directory, and certificate directory while the panel is stopped.
-3. The v3.12.0 image starts against that database and passes the existing
-   read-only panel health check.
+3. The v3.12.0 image starts against that database and exposes both the management
+   and subscription TCP listeners. The separate panel runtime integration job
+   continues to verify the private HTTP route.
 4. SQLite reports `PRAGMA integrity_check = ok`; the synthetic settings row
    and configured `subPort` survive migration.
 5. Restoring the pre-update snapshot restores the database and both auxiliary
