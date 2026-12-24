@@ -162,7 +162,12 @@ def main() -> int:
             inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
             operations.validate_container_scope("x-ui", inspected)
             health_status, health_detail = operations.panel_application_health(
-                panel_host_port, sub_host_port, db_path, base_path
+                PANEL_CONTAINER_PORT,
+                SUB_CONTAINER_PORT,
+                db_path,
+                base_path,
+                panel_probe_port=panel_host_port,
+                subscription_probe_port=sub_host_port,
             )
             if health_status != "HEALTHY":
                 raise RuntimeError(f"operations.py panel health check returned {health_status}: {health_detail}")

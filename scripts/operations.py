@@ -487,10 +487,24 @@ def panel_application_health(
     subscription_port: int,
     db_path: Path,
     base_path: str,
+    *,
+    panel_probe_port: int | None = None,
+    subscription_probe_port: int | None = None,
 ) -> tuple[str, str]:
-    """Run read-only 3x-ui checks and return HEALTHY/DEGRADED/DOWN/UNVERIFIED."""
-    panel_tcp = tcp_listener_open(panel_port)
-    subscription_tcp = tcp_listener_open(subscription_port)
+    """Run read-only 3x-ui checks.
+
+    Configured ports are compared with the panel database. Optional probe ports
+    let isolated tests use Docker's published host ports without confusing them
+    with the ports configured inside 3x-ui.
+    """
+    panel_probe_port = panel_port if panel_probe_port is None else panel_probe_port
+    subscription_probe_port = (
+        subscription_port
+        if subscription_probe_port is None
+        else subscription_probe_port
+    )
+    panel_tcp = tcp_listener_open(panel_probe_port)
+    subscription_tcp = tcp_listener_open(subscription_probe_port)
     if not panel_tcp or not subscription_tcp:
         missing = []
         if not panel_tcp:
@@ -504,7 +518,7 @@ def panel_application_health(
         return "UNVERIFIED", "panel database subPort could not be read unambiguously"
     if stored_port != str(subscription_port):
         return "DEGRADED", "database subPort does not match the configured subscription port"
-    if not _panel_http_reachable(panel_port, base_path):
+    if not _panel_http_reachable(panel_probe_port, base_path):
         return "DEGRADED", "panel HTTP endpoint did not return a successful response"
     return "HEALTHY", (
         f"management TCP/{panel_port}; subscription TCP/{subscription_port}; "
