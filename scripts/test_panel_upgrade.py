@@ -58,8 +58,8 @@ def wait_for_panel(name: str, db_path: Path, deadline: float) -> tuple[int, int]
     while time.monotonic() < deadline:
         state = run(["docker", "inspect", "--format", "{{.State.Running}}", name], check=False)
         if state != "true":
-            logs = run(["docker", "logs", "--tail", "25", name], check=False)
-            raise RuntimeError(f"3x-ui container exited during startup: {logs[-1200:]}")
+            # Container startup may print generated credentials; never forward logs to CI.
+            raise RuntimeError("3x-ui container exited during startup (container logs intentionally suppressed)")
         try:
             management = host_port(name, PANEL_PORT)
             subscription = host_port(name, SUB_PORT)
