@@ -112,6 +112,20 @@ def verify_database(db_path: Path, *, expect_sentinel: bool = True) -> None:
             raise RuntimeError("subPort changed or became ambiguous during migration")
 
 
+
+def read_private_base_path(db_path: Path) -> str:
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10) as connection:
+        rows = connection.execute(
+            "SELECT value FROM settings WHERE key = 'webBasePath' ORDER BY id"
+        ).fetchall()
+    if len(rows) != 1 or not isinstance(rows[0][0], str):
+        raise RuntimeError("Could not read one private panel base path from the synthetic database")
+    value = rows[0][0].strip("/")
+    if len(value) < 32 or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for ch in value):
+        raise RuntimeError("Synthetic panel database contains an invalid private base path")
+    return value
+
+
 def seed_sentinel(db_path: Path) -> None:
     with sqlite3.connect(db_path, timeout=10) as connection:
         connection.execute(
@@ -148,12 +162,13 @@ def main() -> int:
         operations.RUNTIME_DIR = runtime
         operations.BACKUP_DIR = root / "backups"
 
-        private_path = secrets.token_urlsafe(36)
+        initial_base_path = secrets.token_urlsafe(36)
         baseline_name = f"xui-upgrade-baseline-{os.getpid()}"
         candidate_name = f"xui-upgrade-candidate-{os.getpid()}"
         try:
-            start_panel(baseline_name, baseline_image, runtime, base_path=private_path)
+            start_panel(baseline_name, baseline_image, runtime, base_path=initial_base_path)
             stop_panel(baseline_name)
+            private_path = read_private_base_path(db_path)
             seed_sentinel(db_path)
             verify_database(db_path)
             before = operations.create_snapshot("x-ui", baseline_image, "pre-update")
