@@ -165,7 +165,7 @@ def main() -> int:
                 panel_host_port, sub_host_port, db_path, base_path
             )
             if health_status != "HEALTHY":
-                raise RuntimeError(f"operations.py panel health check returned {health_status}")
+                raise RuntimeError(f"operations.py panel health check returned {health_status}: {health_detail}")
 
             print("PASS: pinned 3x-ui image started with the installer-prepared database.")
             print("PASS: subPort remained 18443 after application startup/migration.")
