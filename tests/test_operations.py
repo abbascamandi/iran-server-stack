@@ -1,4 +1,5 @@
 import importlib.util
+import tarfile
 import json
 import sys
 import tempfile
