@@ -1418,7 +1418,8 @@ class PanelHealthTests(unittest.TestCase):
             source_dir.mkdir(parents=True)
             (source_dir / "new.txt").write_bytes(b"n" * 4096)
             with tarfile.open(archive_path, "w:gz") as archive:
-                archive.add(source_dir.parent.parent, arcname="runtime")
+                for item in source_dir.iterdir():
+                    archive.add(item, arcname=f"runtime/aether/h2/{item.name}")
             metadata = {
                 "backup_id": backup_id,
                 "service": "aether-h2",
