@@ -34,6 +34,8 @@ RUNTIME_DIR = ROOT / "runtime"
 BACKUP_DIR = ROOT / "backups"
 CANDIDATE_FILE = ROOT / "versions.lock.candidate.json"
 BACKUP_SCHEMA = 1
+BACKUP_MIN_FREE_BYTES = 64 * 1024 * 1024
+BACKUP_SPACE_FACTOR = 1.15
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 BACKUP_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-(?:aether-[a-z0-9_-]+|x-ui)-[0-9a-f]{8}$")
 
@@ -616,6 +618,147 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+
+
+def estimate_snapshot_bytes(roots: list[Path]) -> int:
+    """Conservative uncompressed size estimate used before taking services offline."""
+    total = 0
+    for root in roots:
+        if not root.exists():
+            continue
+        if root.is_file():
+            total += root.stat().st_size
+            continue
+        for current, _, files in os.walk(root, followlinks=False):
+            for name in files:
+                path = Path(current) / name
+                if path.is_symlink():
+                    raise OperationsError(f"Backup refused: symlink found at {path}")
+                try:
+                    total += path.stat().st_size
+                except OSError as exc:
+                    raise OperationsError("Could not estimate backup size safely") from exc
+    return total
+
+
+def require_backup_space(roots: list[Path], *, destination: Path | None = None) -> int:
+    """Require free space for a conservative snapshot plus fixed headroom."""
+    target = destination or BACKUP_DIR
+    if target.is_symlink():
+        raise OperationsError("Backup destination must not be a symlink")
+    probe = target
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if not probe.is_dir():
+        raise OperationsError("Backup destination parent is not a directory")
+    estimated = estimate_snapshot_bytes(roots)
+    required = max(BACKUP_MIN_FREE_BYTES, int(estimated * BACKUP_SPACE_FACTOR) + BACKUP_MIN_FREE_BYTES)
+    try:
+        free = shutil.disk_usage(probe).free
+    except OSError as exc:
+        raise OperationsError("Could not determine free disk space for backup") from exc
+    if free < required:
+        raise OperationsError(
+            f"Insufficient disk space for backup: need at least {required} bytes, have {free} bytes; "
+            "service data was not modified"
+        )
+    return required
+
+
+def _backup_inventory() -> list[tuple[str, dict[str, Any] | None, str | None]]:
+    """Return valid backup records and safely report malformed ones."""
+    if BACKUP_DIR.is_symlink():
+        raise OperationsError("Backup directory must not be a symlink")
+    if not BACKUP_DIR.exists():
+        return []
+    records = []
+    for path in sorted(BACKUP_DIR.glob("*.json")):
+        backup_id = path.stem
+        if not BACKUP_ID_RE.fullmatch(backup_id) or path.is_symlink():
+            continue
+        try:
+            metadata, _, _ = load_backup(backup_id)
+            records.append((backup_id, metadata, None))
+        except (OperationsError, OSError, json.JSONDecodeError) as exc:
+            records.append((backup_id, None, str(exc)))
+    return records
+
+
+def cmd_backup_list(args: argparse.Namespace) -> int:
+    records = _backup_inventory()
+    if not records:
+        print("No backups found.")
+        return 0
+    for backup_id, metadata, error in records:
+        if metadata is None:
+            print(f"{backup_id} | INVALID | {error}")
+            continue
+        size = (BACKUP_DIR / metadata["archive"]).stat().st_size
+        print(f"{backup_id} | {metadata['service']} | {metadata['reason']} | "
+              f"{metadata['created_at']} | {size} bytes | VERIFIED")
+    return 0
+
+
+def cmd_backup_verify(args: argparse.Namespace) -> int:
+    records = _backup_inventory()
+    if args.backup_id:
+        records = [record for record in records if record[0] == args.backup_id]
+        if not records:
+            raise OperationsError(f"Backup not found: {args.backup_id}")
+    failed = 0
+    for backup_id, metadata, error in records:
+        if metadata is None:
+            print(f"{backup_id}: INVALID ({error})")
+            failed += 1
+            continue
+        try:
+            with tarfile.open(BACKUP_DIR / metadata["archive"], "r:gz") as archive:
+                archive.getmembers()
+            print(f"{backup_id}: checksum and gzip/tar readability verified")
+        except (tarfile.TarError, OSError, EOFError) as exc:
+            print(f"{backup_id}: INVALID archive ({exc})")
+            failed += 1
+    return 1 if failed else 0
+
+
+def cmd_backup_prune(args: argparse.Namespace) -> int:
+    if args.keep < 1:
+        raise OperationsError("--keep must be at least 1")
+    by_service: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for backup_id, metadata, _ in _backup_inventory():
+        # Invalid files and every operational safety/update snapshot are protected.
+        if metadata is None or metadata.get("reason") != "manual-backup":
+            continue
+        service = metadata.get("service")
+        if isinstance(service, str):
+            by_service.setdefault(service, []).append((backup_id, metadata))
+    candidates = []
+    for items in by_service.values():
+        items.sort(key=lambda item: str(item[1].get("created_at", "")), reverse=True)
+        candidates.extend(backup_id for backup_id, _ in items[args.keep:])
+    if not candidates:
+        print("No manual backups are eligible for pruning.")
+        return 0
+    print(("Deleting" if args.apply else "Dry run; would delete") + " these old manual backups:")
+    for backup_id in candidates:
+        print(f"  {backup_id}")
+    if not args.apply:
+        print("No files were changed. Re-run with --apply to delete these archives and metadata.")
+        return 0
+    confirm("PRUNE MANUAL BACKUPS", args.yes)
+    for backup_id in candidates:
+        metadata_path = BACKUP_DIR / f"{backup_id}.json"
+        archive_path = BACKUP_DIR / f"{backup_id}.tar.gz"
+        if metadata_path.is_symlink() or archive_path.is_symlink():
+            raise OperationsError(f"Refusing to prune symlinked backup: {backup_id}")
+        if not metadata_path.is_file() or not archive_path.is_file():
+            raise OperationsError(f"Refusing to prune incomplete backup: {backup_id}")
+        metadata_path.unlink()
+        archive_path.unlink()
+    print(f"Pruned {len(candidates)} manual backup(s).")
+    return 0
+
+
 def expected_image_repository(service: str) -> str:
     component = "x-ui" if service == "x-ui" else "aether"
     repository = stack.load_lock()["components"][component].get("repository")
@@ -655,18 +798,23 @@ def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
         os.chmod(BACKUP_DIR, 0o700)
     except OSError:
         pass
+    require_backup_space(roots)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_id = f"{stamp}-{service}-{uuid.uuid4().hex[:8]}"
     archive_path = BACKUP_DIR / f"{backup_id}.tar.gz"
+    temporary_archive = BACKUP_DIR / f".{backup_id}.{uuid.uuid4().hex}.tmp"
     metadata_path = BACKUP_DIR / f"{backup_id}.json"
 
     try:
-        with tarfile.open(archive_path, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+        with tarfile.open(temporary_archive, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
             for path in roots:
                 if path.exists():
                     archive.add(path, arcname=path.relative_to(ROOT).as_posix(), recursive=True)
+        os.chmod(temporary_archive, 0o600)
+        os.replace(temporary_archive, archive_path)
         os.chmod(archive_path, 0o600)
     except Exception:
+        temporary_archive.unlink(missing_ok=True)
         archive_path.unlink(missing_ok=True)
         raise
 
@@ -1227,6 +1375,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
     validate_image_for_service(service, image)
     confirm(f"BACKUP {service}", args.yes)
     was_running = _container_running(container)
+    require_backup_space(service_roots(service))
     if was_running:
         try:
             run_compose(service, ["stop", service], env_file)
@@ -1763,6 +1912,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("service", choices=service_names())
     p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
     p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("backup-list", help="List backups and verify their metadata/checksums")
+    p.set_defaults(func=cmd_backup_list)
+
+    p = sub.add_parser("backup-verify", help="Verify one backup or every known backup")
+    p.add_argument("backup_id", nargs="?")
+    p.set_defaults(func=cmd_backup_verify)
+
+    p = sub.add_parser("backup-prune", help="Preview or explicitly prune old manual backups")
+    p.add_argument("--keep", type=int, default=5, help="Manual backups to retain per service (default: 5)")
+    p.add_argument("--apply", action="store_true", help="Actually delete eligible old manual backups")
+    p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
+    p.set_defaults(func=cmd_backup_prune)
 
     p = sub.add_parser("restore-backup", help="Restore a manual backup after creating a safety snapshot")
     p.add_argument("backup_id")

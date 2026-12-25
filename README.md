@@ -187,6 +187,17 @@ python3 scripts/operations.py health
 sudo python3 scripts/operations.py backup aether-h2
 sudo python3 scripts/operations.py backup aether-psiphon
 sudo python3 scripts/operations.py backup x-ui
+
+# فهرست بکاپ‌ها و وضعیت checksum آن‌ها
+python3 scripts/operations.py backup-list
+# بررسی checksum و خوانایی آرشیو یک بکاپ یا همهٔ بکاپ‌ها
+python3 scripts/operations.py backup-verify
+python3 scripts/operations.py backup-verify BACKUP_ID
+# پیش‌نمایش پاک‌سازی؛ پنج بکاپ دستی آخر هر سرویس نگه داشته می‌شود
+python3 scripts/operations.py backup-prune --keep 5
+# حذف واقعی فقط با --apply و تأیید صریح
+sudo python3 scripts/operations.py backup-prune --keep 5 --apply
+
 # بازیابی یک backup دستی (سرویس هنگام بازیابی متوقف می‌شود)
 sudo python3 scripts/operations.py restore-backup BACKUP_ID
 
@@ -220,7 +231,7 @@ sudo python3 scripts/operations.py rollback-release BACKUP_ID_H2 BACKUP_ID_PSIPH
 
 این عملیات ابتدا image قبلی را برای همهٔ نمونه‌های درگیر pull می‌کند، سپس از وضعیت فعلی هرکدام safety snapshot می‌سازد و بعد rollback را انجام می‌دهد. در صورت شکست، سعی می‌کند همهٔ نمونه‌های درگیر را به image و دادهٔ candidate برگرداند. اگر lock قبلاً promote شده باشد، فقط پس از موفقیت rollback همهٔ نمونه‌ها، lock نیز به نسخهٔ قبلی بازمی‌گردد. شناسه‌ها را از خروجی update بردار؛ نمونه‌هایی که هنوز روی image قبلی هستند نباید در فهرست باشند.
 
-پشتیبان‌ها در `backups/` با مجوزهای محدود ذخیره و از Git حذف می‌شوند. آن‌ها را در مقصدی جداگانه و امن نیز کپی کن. `restore-backup` فقط backup دستی/ایمنی با همان image فعلی را می‌پذیرد، پیش از بازیابی یک snapshot ایمنی می‌سازد و در صورت شکست تلاش می‌کند وضعیت قبلی را برگرداند. Snapshotهای ایمنی حاصل از rollback ناموفق نیز برای بازیابی دستی قابل استفاده‌اند. اگر runtime شامل symlink باشد، backup برای جلوگیری از دنبال‌کردن مسیرهای نامطمئن متوقف می‌شود.
+پشتیبان‌ها در `backups/` با مجوزهای محدود ذخیره و از Git حذف می‌شوند. پیش از ساخت snapshot، فضای آزاد با تخمین محافظه‌کارانه (اندازهٔ دادهٔ خام + حاشیهٔ ثابت) بررسی می‌شود؛ آرشیو ابتدا با نام موقت نوشته و فقط پس از تکمیل به نام نهایی منتقل می‌شود. `backup-list` فهرست و checksumها را نمایش می‌دهد و `backup-verify` checksum و خوانایی gzip/tar را بررسی می‌کند. `backup-prune` در حالت پیش‌فرض فقط پیش‌نمایش است؛ با `--apply` و تأیید صریح، فقط بکاپ‌های `manual-backup` قدیمی‌تر از تعداد نگهداری‌شده برای هر سرویس حذف می‌شوند. بکاپ‌های safety و update، فایل‌های ناقص یا نامعتبر هرگز توسط این پاک‌سازی حذف نمی‌شوند. آن‌ها را در مقصدی جداگانه و امن نیز کپی کن. `restore-backup` فقط backup دستی/ایمنی با همان image فعلی را می‌پذیرد، پیش از بازیابی یک snapshot ایمنی می‌سازد و در صورت شکست تلاش می‌کند وضعیت قبلی را برگرداند. Snapshotهای ایمنی حاصل از rollback ناموفق نیز برای بازیابی دستی قابل استفاده‌اند. اگر runtime شامل symlink باشد، backup برای جلوگیری از دنبال‌کردن مسیرهای نامطمئن متوقف می‌شود.
 
 در خروجی `health`، پنل 3x-ui با بررسی مالکیت کانتینر و mountها، وضعیت اجرا، دسترسی TCP به پورت مدیریت و اشتراک، مقدار `subPort` در SQLite با اتصال فقط‌خواندنی، و پاسخ HTTP مسیر اختصاصی پنل ارزیابی می‌شود. وضعیت‌ها `HEALTHY`، `DEGRADED`، `DOWN` و `UNVERIFIED` هستند. مسیر خصوصی پنل، محتوای دیتابیس و مقادیر محرمانه در خروجی چاپ نمی‌شوند. اگر پروفایل اختیاری پنل deploy نشده باشد، نتیجه `UNVERIFIED` است و به‌تنهایی فرمان health را ناموفق نمی‌کند. این بررسی هیچ تغییری در کانتینر، دیتابیس، پورت یا فایل‌های runtime ایجاد نمی‌کند.
 
