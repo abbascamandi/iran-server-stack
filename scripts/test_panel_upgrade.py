@@ -6,6 +6,7 @@ from production and all runtime files live in a TemporaryDirectory.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import socket
@@ -14,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +35,13 @@ SUB_PORT = 18443
 STARTUP_TIMEOUT = 120
 SENTINEL_KEY = "iran_server_stack_upgrade_test"
 SENTINEL_VALUE = "synthetic-data-must-survive-upgrade-and-rollback"
+SUBSCRIPTION_INBOUND_ID = 47003
+SUBSCRIPTION_CLIENT_ID = 47004
+SUBSCRIPTION_CLIENT_EMAIL = "ci-migrated-subscription-client@example.invalid"
+SUBSCRIPTION_CLIENT_UUID = "00000000-0000-4000-8000-000000004704"
+SUBSCRIPTION_ID = "ci-migrated-subscription-id"
+SUBSCRIPTION_INBOUND_PORT = 62001
+SUBSCRIPTION_HOST = "203.0.113.10"
 
 
 def run(command: list[str], *, check: bool = True, timeout: int = 90) -> str:
@@ -187,6 +197,60 @@ def seed_synthetic_inbound_and_client(db_path: Path) -> None:
         insert_fixture_row(connection, "client_inbounds", {
             "client_id": 47002, "inbound_id": 47001, "flow_override": "",
         })
+        # Keep the disabled port-0 migration sentinel above, and add a separate
+        # enabled VLESS fixture for the candidate's actual subscription routes.
+        insert_fixture_row(connection, "inbounds", {
+            "id": SUBSCRIPTION_INBOUND_ID, "user_id": 1, "up": 0, "down": 0,
+            "total": 0, "remark": "CI migrated subscription inbound",
+            "sub_sort_index": 2, "exclude_from_sub": 0, "enable": 1,
+            "expiry_time": 0, "traffic_reset": "never", "traffic_reset_day": 1,
+            "last_traffic_reset_time": 0, "listen": "",
+            "port": SUBSCRIPTION_INBOUND_PORT, "protocol": "vless",
+            "settings": json.dumps({
+                "clients": [{
+                    "id": SUBSCRIPTION_CLIENT_UUID,
+                    "email": SUBSCRIPTION_CLIENT_EMAIL,
+                    "flow": "",
+                }],
+                "decryption": "none",
+            }),
+            "stream_settings": '{"network":"tcp","security":"none"}',
+            "tag": "ci-migrated-subscription-inbound",
+            "sniffing": '{"enabled":false}',
+            "share_addr_strategy": "custom", "share_addr": SUBSCRIPTION_HOST, "disable_flow": 0,
+            "origin_node_guid": "",
+        })
+        insert_fixture_row(connection, "clients", {
+            "id": SUBSCRIPTION_CLIENT_ID,
+            "email": SUBSCRIPTION_CLIENT_EMAIL,
+            "sub_id": SUBSCRIPTION_ID,
+            "uuid": SUBSCRIPTION_CLIENT_UUID,
+            "enable": 1, "total_gb": 0, "expiry_time": 0, "limit_ip": 0,
+            "traffic_reset": "never", "traffic_reset_day": 1,
+            "comment": "Synthetic CI subscription fixture; not a real user",
+            "sync_orphaned_at": 0, "sync_orphaned_by": 0,
+        })
+        insert_fixture_row(connection, "client_inbounds", {
+            "client_id": SUBSCRIPTION_CLIENT_ID,
+            "inbound_id": SUBSCRIPTION_INBOUND_ID,
+            "flow_override": "",
+        })
+        # Subscription routes and paths are read once during panel startup.
+        # Persist the expected defaults explicitly rather than relying on
+        # SettingService fallback values that may not have database rows yet.
+        for key, value in (
+            ("subEnable", "true"),
+            ("subJsonEnable", "true"),
+            ("subPath", "/sub/"),
+            ("subJsonPath", "/json/"),
+        ):
+            updated = connection.execute(
+                "UPDATE settings SET value = ? WHERE key = ?", (value, key)
+            ).rowcount
+            if updated == 0:
+                connection.execute(
+                    "INSERT INTO settings(key, value) VALUES (?, ?)", (key, value)
+                )
         connection.commit()
 
 
@@ -211,6 +275,30 @@ def verify_synthetic_inbound_and_client(connection: sqlite3.Connection) -> None:
     if relation != [(47002, 47001)]:
         raise RuntimeError("Synthetic client-to-inbound association was lost")
 
+    subscription_inbound = connection.execute(
+        "SELECT remark, port, protocol, tag, enable FROM inbounds WHERE id = ?",
+        (SUBSCRIPTION_INBOUND_ID,),
+    ).fetchone()
+    if subscription_inbound != (
+        "CI migrated subscription inbound", SUBSCRIPTION_INBOUND_PORT, "vless",
+        "ci-migrated-subscription-inbound", 1,
+    ):
+        raise RuntimeError("Enabled subscription inbound was lost or changed during migration/rollback")
+    subscription_client = connection.execute(
+        "SELECT email, sub_id, uuid, enable FROM clients WHERE id = ?",
+        (SUBSCRIPTION_CLIENT_ID,),
+    ).fetchone()
+    if subscription_client != (
+        SUBSCRIPTION_CLIENT_EMAIL, SUBSCRIPTION_ID, SUBSCRIPTION_CLIENT_UUID, 1,
+    ):
+        raise RuntimeError("Synthetic subscription client was lost or changed during migration/rollback")
+    subscription_relation = connection.execute(
+        "SELECT client_id, inbound_id FROM client_inbounds WHERE client_id = ? AND inbound_id = ?",
+        (SUBSCRIPTION_CLIENT_ID, SUBSCRIPTION_INBOUND_ID),
+    ).fetchall()
+    if subscription_relation != [(SUBSCRIPTION_CLIENT_ID, SUBSCRIPTION_INBOUND_ID)]:
+        raise RuntimeError("Migrated subscription client-to-inbound association was lost")
+
 
 def verify_database(db_path: Path, *, expect_sentinel: bool = True) -> None:
     with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10) as connection:
@@ -229,8 +317,79 @@ def verify_database(db_path: Path, *, expect_sentinel: bool = True) -> None:
             raise RuntimeError("subPort changed or became ambiguous during migration")
         if expect_sentinel:
             verify_synthetic_inbound_and_client(connection)
+            settings = dict(connection.execute(
+                "SELECT key, value FROM settings WHERE key IN ('subEnable', 'subJsonEnable', 'subPath', 'subJsonPath')"
+            ).fetchall())
+            if settings.get("subEnable") != "true" or settings.get("subJsonEnable") != "true":
+                raise RuntimeError("Synthetic subscription HTTP endpoints are not enabled in the migrated panel settings")
+            if settings.get("subPath") != "/sub/" or settings.get("subJsonPath") != "/json/":
+                raise RuntimeError("Migrated panel subscription paths differ from the expected defaults")
+            matched = connection.execute(
+                """SELECT inbounds.id FROM inbounds
+                   JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id
+                   JOIN clients ON clients.id = client_inbounds.client_id
+                   WHERE clients.sub_id = ? AND inbounds.enable = 1
+                     AND inbounds.protocol = 'vless'""",
+                (SUBSCRIPTION_ID,),
+            ).fetchall()
+            if matched != [(SUBSCRIPTION_INBOUND_ID,)]:
+                raise RuntimeError("SQLite subscription lookup does not resolve the synthetic VLESS inbound")
 
 
+def verify_migrated_subscription(subscription_port: int) -> None:
+    """Fetch raw and JSON subscriptions from the candidate using migrated SQLite rows."""
+    def fetch(path: str) -> bytes:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{subscription_port}{path}",
+            headers={
+                "Host": "127.0.0.1",
+                "User-Agent": "iran-server-stack-ci/1.0",
+            },
+        )
+        deadline = time.monotonic() + 30
+        last_error: OSError | None = None
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    if response.status != 200:
+                        raise RuntimeError(f"Subscription endpoint returned HTTP {response.status}")
+                    return response.read()
+            except urllib.error.HTTPError as exc:
+                raise RuntimeError(f"Subscription endpoint {path} returned HTTP {exc.code}") from None
+            except (urllib.error.URLError, OSError) as exc:
+                last_error = exc if isinstance(exc, OSError) else OSError(str(exc.reason))
+                time.sleep(1)
+        raise RuntimeError(
+            f"Subscription endpoint did not become ready within 30 seconds: {last_error}"
+        ) from None
+
+    raw_body = fetch(f"/sub/{SUBSCRIPTION_ID}")
+    try:
+        raw_text = base64.b64decode(raw_body, validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        raise RuntimeError("Migrated raw subscription was not valid base64-encoded UTF-8") from None
+    expected_link = (
+        f"vless://{SUBSCRIPTION_CLIENT_UUID}@{SUBSCRIPTION_HOST}:"
+        f"{SUBSCRIPTION_INBOUND_PORT}"
+    )
+    if expected_link not in raw_text:
+        raise RuntimeError("Raw subscription did not contain the migrated VLESS client and inbound")
+
+    json_body = fetch(f"/json/{SUBSCRIPTION_ID}")
+    try:
+        parsed = json.loads(json_body)
+    except (ValueError, UnicodeDecodeError):
+        raise RuntimeError("Migrated JSON subscription endpoint did not return valid JSON") from None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("outbounds"), list):
+        raise RuntimeError("Migrated JSON subscription did not contain an outbounds array")
+    serialized = json.dumps(parsed, sort_keys=True)
+    if (
+        SUBSCRIPTION_CLIENT_UUID not in serialized
+        or SUBSCRIPTION_HOST not in serialized
+        or str(SUBSCRIPTION_INBOUND_PORT) not in serialized
+    ):
+        raise RuntimeError("JSON subscription did not contain the migrated VLESS client and inbound")
+    print("PASS: candidate HTTP subscription endpoints rendered the migrated SQLite VLESS client/inbound as raw and JSON subscriptions.")
 
 
 def seed_sentinel(db_path: Path) -> None:
@@ -285,6 +444,7 @@ def main() -> int:
             )
             if not tcp_open(management_port) or not tcp_open(subscription_port):
                 raise RuntimeError("Candidate management or subscription listener did not become reachable")
+            verify_migrated_subscription(subscription_port)
             stop_panel(candidate_name)
             # The candidate image may create root-owned/private maintenance files.
             # The runtime is disposable synthetic data; make it host-readable so
