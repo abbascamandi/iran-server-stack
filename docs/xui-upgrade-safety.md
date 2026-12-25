@@ -141,6 +141,16 @@ or failure during extraction of a backup archive. The candidate is prevented
 from writing the database in this scenario; this is not a substitute for
 exhaustive migration fault injection.
 
+The integration test also exercises the real `cmd_restore_backup` command
+against a synthetic manual backup. It injects an interruption into the real
+`restore_snapshot` implementation immediately after the first runtime root
+has been removed, so the requested restore has crossed its destructive
+boundary but has not completed. The command must then restore the automatically
+created `pre-restore` safety snapshot. The test verifies the preserved SQLite
+sentinel, ACME and certificate fixtures, and a successful restart of the exact
+baseline image. Existing unit tests separately verify that a failure of the
+safety recovery itself reports both backup IDs and does not claim recovery.
+
 ## Upgrade gate
 
 This is evidence for one controlled migration path, not permission to enable

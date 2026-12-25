@@ -7,7 +7,9 @@ from production and all runtime files live in a TemporaryDirectory.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import io
 import json
 import os
 import socket
@@ -16,9 +18,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -514,6 +518,126 @@ def main() -> int:
                 f"{BASELINE_VERSION} database, ACME state, certificate state, and baseline startup."
             )
 
+            # Exercise the real restore command when the requested restore has
+            # already removed one runtime root and then fails. The command must
+            # restore its own real pre-restore safety snapshot.
+            with sqlite3.connect(db_path, timeout=10) as connection:
+                connection.execute(
+                    "UPDATE settings SET value = ? WHERE key = ?",
+                    ("restore-target-state", SENTINEL_KEY),
+                )
+                connection.commit()
+            (runtime / "acme" / "upgrade-fixture.txt").write_text(
+                "restore-target-acme", encoding="utf-8"
+            )
+            (runtime / "certs" / "upgrade-fixture.txt").write_text(
+                "restore-target-certificate", encoding="utf-8"
+            )
+            restore_target = operations.create_snapshot(
+                "x-ui", baseline_image, "manual-backup"
+            )
+
+            with sqlite3.connect(db_path, timeout=10) as connection:
+                connection.execute(
+                    "UPDATE settings SET value = ? WHERE key = ?",
+                    (SENTINEL_VALUE, SENTINEL_KEY),
+                )
+                connection.commit()
+            (runtime / "acme" / "upgrade-fixture.txt").write_text(
+                "state-to-preserve-acme", encoding="utf-8"
+            )
+            (runtime / "certs" / "upgrade-fixture.txt").write_text(
+                "state-to-preserve-certificate", encoding="utf-8"
+            )
+
+            original_remove = operations._safe_remove
+            remove_count = [0]
+
+            def fail_after_first_removed_root(path: Path) -> None:
+                original_remove(path)
+                remove_count[0] += 1
+                if remove_count[0] == 1:
+                    raise RuntimeError("injected interruption after first runtime root removal")
+
+            original_create_snapshot = operations.create_snapshot
+            safety_snapshots: list[dict[str, object]] = []
+
+            def capture_safety_snapshot(service: str, image: str, reason: str):
+                metadata = original_create_snapshot(service, image, reason)
+                safety_snapshots.append(metadata)
+                return metadata
+
+            running_panel = {
+                "Config": {"Image": baseline_image},
+                "State": {"Running": True},
+            }
+            stopped_panel = {"State": {"Running": False}}
+            interrupted_restore_recovery_name = (
+                f"xui-restore-recovery-{os.getpid()}"
+            )
+            try:
+                with patch.object(
+                    operations, "inspect_container",
+                    side_effect=[running_panel, running_panel],
+                ), patch.object(
+                    operations, "inspect_container_optional",
+                    return_value=stopped_panel,
+                ), patch.object(
+                    operations, "env_file_for",
+                    return_value=root / ".env",
+                ), patch.object(
+                    operations, "confirm",
+                ), patch.object(
+                    operations, "run_compose",
+                ), patch.object(
+                    operations, "_start_with_image",
+                ), patch.object(
+                    operations, "validate_container_scope",
+                ), patch.object(
+                    operations, "create_snapshot",
+                    side_effect=capture_safety_snapshot,
+                ), patch.object(
+                    operations, "_safe_remove",
+                    side_effect=fail_after_first_removed_root,
+                ):
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        try:
+                            operations.cmd_restore_backup(
+                                SimpleNamespace(
+                                    backup_id=restore_target["backup_id"],
+                                    yes=True,
+                                )
+                            )
+                        except operations.OperationsError as exc:
+                            if "The original safety snapshot was restored" not in str(exc):
+                                raise
+                        else:
+                            raise RuntimeError(
+                                "Interrupted restore unexpectedly reported success"
+                            )
+            except Exception:
+                raise
+
+            if remove_count[0] < 2:
+                raise RuntimeError(
+                    "Restore failure injection did not interrupt after destructive work began"
+                )
+            if len(safety_snapshots) != 1 or safety_snapshots[0].get("reason") != "pre-restore":
+                raise RuntimeError("Restore command did not create its real pre-restore safety snapshot")
+            verify_database(db_path)
+            if (runtime / "acme" / "upgrade-fixture.txt").read_text(encoding="utf-8") != "state-to-preserve-acme":
+                raise RuntimeError("Interrupted restore recovery did not restore the current ACME state")
+            if (runtime / "certs" / "upgrade-fixture.txt").read_text(encoding="utf-8") != "state-to-preserve-certificate":
+                raise RuntimeError("Interrupted restore recovery did not restore the current certificate state")
+
+            start_panel(interrupted_restore_recovery_name, baseline_image, runtime)
+            stop_panel(interrupted_restore_recovery_name)
+            verify_database(db_path)
+            print(
+                "PASS: a restore interrupted after deleting a runtime root triggered the real "
+                "pre-restore safety snapshot; database, ACME, certificates, and baseline startup recovered."
+            )
+
             # Simulate changes after backup so the normal successful-upgrade
             # rollback path must independently restore all three roots.
             (runtime / "acme" / "upgrade-fixture.txt").write_text("changed-by-candidate", encoding="utf-8")
@@ -549,7 +673,7 @@ def main() -> int:
             print("PASS: all test data was synthetic and confined to a temporary directory.")
             return 0
         finally:
-            for name in (baseline_name, candidate_name, f"xui-upgrade-rollback-{os.getpid()}", f"xui-upgrade-failure-{os.getpid()}", f"xui-upgrade-failure-recovery-{os.getpid()}"):
+            for name in (baseline_name, candidate_name, f"xui-upgrade-rollback-{os.getpid()}", f"xui-upgrade-failure-{os.getpid()}", f"xui-upgrade-failure-recovery-{os.getpid()}", f"xui-restore-recovery-{os.getpid()}"):
                 subprocess.run(["docker", "rm", "--force", name], text=True, capture_output=True, check=False, timeout=30)
 
 
