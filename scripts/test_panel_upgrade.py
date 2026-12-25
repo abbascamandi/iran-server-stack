@@ -55,6 +55,31 @@ def tcp_open(port: int, timeout: float = 1.5) -> bool:
         return False
 
 
+def panel_schema_ready(db_path: Path) -> bool:
+    """Wait for startup migrations, not merely an early-opened TCP listener."""
+    if not db_path.is_file():
+        return False
+    required = {
+        "settings": {"id", "key", "value"},
+        "inbounds": {"id", "remark", "port", "protocol", "tag", "enable"},
+        "clients": {"id", "email", "sub_id", "uuid", "enable", "comment"},
+        # v3.12.0 baseline schema; v3.13.0 adds its incarnation column later.
+        "client_inbounds": {"client_id", "inbound_id", "flow_override", "created_at"},
+    }
+    try:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2) as connection:
+            for table, expected in required.items():
+                exists = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    (table,),
+                ).fetchone()
+                if not exists or not expected.issubset(table_columns(connection, table)):
+                    return False
+    except sqlite3.Error:
+        return False
+    return True
+
+
 def wait_for_panel(name: str, db_path: Path, deadline: float) -> tuple[int, int]:
     while time.monotonic() < deadline:
         state = run(["docker", "inspect", "--format", "{{.State.Running}}", name], check=False)
@@ -67,10 +92,12 @@ def wait_for_panel(name: str, db_path: Path, deadline: float) -> tuple[int, int]
         except (RuntimeError, IndexError, ValueError):
             time.sleep(2)
             continue
-        if db_path.is_file() and tcp_open(management) and tcp_open(subscription):
+        # 3x-ui can bind its listeners before all AutoMigrate work has finished.
+        # Do not snapshot or seed the DB until the tables used by the fixtures exist.
+        if tcp_open(management) and tcp_open(subscription) and panel_schema_ready(db_path):
             return management, subscription
         time.sleep(2)
-    raise RuntimeError("3x-ui did not expose both listeners before the startup timeout")
+    raise RuntimeError("3x-ui listeners and required database schema did not become ready before the startup timeout")
 
 
 def start_panel(name: str, image: str, runtime: Path) -> tuple[int, int]:
@@ -114,7 +141,16 @@ def insert_fixture_row(connection: sqlite3.Connection, table: str, values: dict[
     columns = table_columns(connection, table)
     selected = {key: value for key, value in values.items() if key in columns}
     if not selected:
-        raise RuntimeError(f"Synthetic fixture table {table} has no expected columns")
+        objects = connection.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+        ).fetchall()
+        schema = "; ".join(
+            f"{kind}:{name}={sql or '<no SQL>'}" for kind, name, sql in objects
+        )
+        raise RuntimeError(
+            f"Synthetic fixture table {table} has no expected columns; "
+            f"available SQLite objects: {schema or '<none>'}"
+        )
     names = ", ".join('"' + name + '"' for name in selected)
     placeholders = ", ".join("?" for _ in selected)
     connection.execute(
