@@ -1519,6 +1519,36 @@ class PanelHealthTests(unittest.TestCase):
         )
         self.assertEqual(metadata.call_args.args[1]["update_result"], "auto-rolled-back")
 
+    def test_update_xui_keeps_manual_rollback_metadata_when_auto_recovery_fails(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
+        with patch.object(operations.stack, "render"), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "create_snapshot", return_value=backup), \
+             patch.object(operations, "write_metadata") as metadata, \
+             patch.object(operations, "_auto_rollback", side_effect=operations.OperationsError("rollback failed")), \
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            with self.assertRaises(operations.OperationsError):
+                operations.cmd_update_xui(SimpleNamespace(yes=True))
+        self.assertEqual(metadata.call_args.args[1]["update_result"], "updated")
+        self.assertEqual(metadata.call_args.args[1]["updated_image"], candidate)
+
+
     def test_rollback_xui_restores_previous_lock_after_promoted_release(self):
         previous = {
             "repository": "ghcr.io/mhsanaei/3x-ui",
