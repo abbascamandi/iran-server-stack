@@ -116,16 +116,41 @@ container/database migration test. Production rollout remains blocked until
 the actual production client compatibility and geodata source reachability
 are checked.
 
+## Failure injection and recovery
+
+The migration integration test also injects a deterministic startup failure
+before the candidate can write to the baseline SQLite database. It mounts only
+the disposable database file read-only while leaving the rest of the temporary
+runtime writable. The test requires the candidate container to exit
+unsuccessfully, verifies that the database is byte-for-byte unchanged and
+passes SQLite integrity plus the synthetic fixture checks, then simulates
+partial changes to the database, ACME directory, and certificate directory.
+
+Recovery uses the real snapshot restore implementation with the pre-update
+snapshot and starts the exact v3.12.0 baseline image again. The test verifies
+the settings sentinel, synthetic inbound/client association, subscription
+settings, ACME fixture, and certificate fixture after recovery. It then
+continues with the normal writable v3.12.0-to-v3.13.0 migration and the
+successful-upgrade rollback test.
+
+This failure injection proves fail-closed behavior when SQLite writes are
+denied during candidate startup and verifies recovery from a partially changed
+disposable runtime. It does not simulate every possible crash point inside
+SQLite migration, power loss, filesystem corruption, Docker daemon failure,
+or failure during extraction of a backup archive. The candidate is prevented
+from writing the database in this scenario; this is not a substitute for
+exhaustive migration fault injection.
+
 ## Upgrade gate
 
 This is evidence for one controlled migration path, not permission to enable
 panel upgrades. The update-x-ui and promote x-ui operations remain
 unavailable until the supported source-version range, representative
-synthetic inbound/client fixtures, failure injection during migration,
-restart/health behavior, and rollback boundaries are covered. A database
-rollback must always pair the pre-update database snapshot with the exact
-pre-update image; restoring an old database under a newer image is not a
-supported rollback procedure.
+synthetic inbound/client fixtures, additional failure injection at migration
+and restore boundaries, restart/health behavior, and rollback boundaries are
+covered. A database rollback must always pair the pre-update database snapshot
+with the exact pre-update image; restoring an old database under a newer image
+is not a supported rollback procedure.
 
 ## Upstream migration review
 
@@ -136,4 +161,4 @@ real-world settings are preserved. The test checks SQLite integrity and
 representative synthetic panel records, not every possible legacy database
 shape.
 
-No production service is updated by this workflow.
+No production service is updated by this workflow. The read-only-database failure scenario and recovery checks run only against synthetic data in the ephemeral CI runtime.

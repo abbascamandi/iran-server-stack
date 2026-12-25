@@ -41,7 +41,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Exercise 3x-ui migration, migrated subscription rendering, and rollback
+      - name: Exercise 3x-ui migration, failure recovery, migrated subscriptions, and rollback
         run: python scripts/test_panel_upgrade.py
 
   panel-geodata-routing-compatibility:

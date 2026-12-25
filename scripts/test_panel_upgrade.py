@@ -7,6 +7,7 @@ from production and all runtime files live in a TemporaryDirectory.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import socket
@@ -110,7 +111,7 @@ def wait_for_panel(name: str, db_path: Path, deadline: float) -> tuple[int, int]
     raise RuntimeError("3x-ui listeners and required database schema did not become ready before the startup timeout")
 
 
-def start_panel(name: str, image: str, runtime: Path) -> tuple[int, int]:
+def start_panel(name: str, image: str, runtime: Path, *, database_read_only: bool = False) -> tuple[int, int]:
     args = [
         "docker", "run", "--detach", "--name", name,
         "--publish", "127.0.0.1::2053/tcp",
@@ -122,6 +123,11 @@ def start_panel(name: str, image: str, runtime: Path) -> tuple[int, int]:
         "--env", "TZ=UTC",
         "--env", "XUI_ENABLE_FAIL2BAN=false",
     ]
+    if database_read_only:
+        # Overlay only the SQLite file as read-only while leaving the rest of
+        # the disposable runtime writable. A candidate requiring a DB migration
+        # must fail closed instead of partially rewriting the old database.
+        args.extend(["--volume", f"{runtime / '3xui' / 'x-ui.db'}:/etc/x-ui/x-ui.db:ro"])
     args.append(image)
     run(args, timeout=60)
     return wait_for_panel(name, runtime / "3xui" / "x-ui.db", time.monotonic() + STARTUP_TIMEOUT)
@@ -435,7 +441,81 @@ def main() -> int:
             before = operations.create_snapshot("x-ui", baseline_image, "pre-update")
             print(f"PASS: baseline {BASELINE_VERSION} started and a consistent pre-update snapshot was created.")
 
-            # Simulate changes after backup so rollback must restore all three roots.
+            # Failure injection: make only the existing SQLite file read-only.
+            # v3.13.0 must not limp into service or damage the v3.12.0 database
+            # when its migration cannot write. Container output is intentionally
+            # suppressed because startup logs may contain generated credentials.
+            database_before_failed_attempt = hashlib.sha256(db_path.read_bytes()).hexdigest()
+            failure_name = f"xui-upgrade-failure-{os.getpid()}"
+            failed_start = False
+            try:
+                start_panel(
+                    failure_name, candidate_image, runtime,
+                    database_read_only=True,
+                )
+            except RuntimeError:
+                state = run(
+                    ["docker", "inspect", "--format", "{{.State.Running}}", failure_name],
+                    check=False,
+                )
+                exit_code = run(
+                    ["docker", "inspect", "--format", "{{.State.ExitCode}}", failure_name],
+                    check=False,
+                )
+                if state != "false" or not exit_code.isdigit() or int(exit_code) == 0:
+                    raise RuntimeError(
+                        "Read-only database failure injection did not produce the expected candidate startup failure"
+                    )
+                failed_start = True
+            finally:
+                subprocess.run(
+                    ["docker", "rm", "--force", failure_name],
+                    text=True, capture_output=True, check=False, timeout=30,
+                )
+            if not failed_start:
+                raise RuntimeError(
+                    "Candidate unexpectedly started with a read-only database; failure injection was ineffective"
+                )
+            database_after_failed_attempt = hashlib.sha256(db_path.read_bytes()).hexdigest()
+            if database_after_failed_attempt != database_before_failed_attempt:
+                raise RuntimeError("Failed candidate startup modified the read-only baseline database")
+            verify_database(db_path)
+            print(
+                "PASS: candidate startup failed closed when SQLite writes were denied; "
+                "the v3.12.0 database remained byte-for-byte unchanged."
+            )
+
+            # Model a partially modified runtime after an interrupted upgrade.
+            # Recovery must pair the pre-update database with its exact old image.
+            with sqlite3.connect(db_path, timeout=10) as connection:
+                connection.execute(
+                    "UPDATE settings SET value = ? WHERE key = ?",
+                    ("partial-candidate-write", SENTINEL_KEY),
+                )
+                connection.commit()
+            (runtime / "acme" / "upgrade-fixture.txt").write_text(
+                "changed-by-failed-candidate", encoding="utf-8"
+            )
+            (runtime / "certs" / "upgrade-fixture.txt").write_text(
+                "changed-by-failed-candidate", encoding="utf-8"
+            )
+            operations.restore_snapshot(before["backup_id"])
+            verify_database(db_path)
+            if (runtime / "acme" / "upgrade-fixture.txt").read_text(encoding="utf-8") != "acme-before-upgrade":
+                raise RuntimeError("Failure recovery did not restore the pre-update ACME state")
+            if (runtime / "certs" / "upgrade-fixture.txt").read_text(encoding="utf-8") != "certificate-before-upgrade":
+                raise RuntimeError("Failure recovery did not restore the pre-update certificate state")
+            recovery_name = f"xui-upgrade-failure-recovery-{os.getpid()}"
+            start_panel(recovery_name, baseline_image, runtime)
+            stop_panel(recovery_name)
+            verify_database(db_path)
+            print(
+                f"PASS: recovery from failed {CANDIDATE_VERSION} startup restored the exact "
+                f"{BASELINE_VERSION} database, ACME state, certificate state, and baseline startup."
+            )
+
+            # Simulate changes after backup so the normal successful-upgrade
+            # rollback path must independently restore all three roots.
             (runtime / "acme" / "upgrade-fixture.txt").write_text("changed-by-candidate", encoding="utf-8")
             (runtime / "certs" / "upgrade-fixture.txt").write_text("changed-by-candidate", encoding="utf-8")
 
@@ -469,7 +549,7 @@ def main() -> int:
             print("PASS: all test data was synthetic and confined to a temporary directory.")
             return 0
         finally:
-            for name in (baseline_name, candidate_name, f"xui-upgrade-rollback-{os.getpid()}"):
+            for name in (baseline_name, candidate_name, f"xui-upgrade-rollback-{os.getpid()}", f"xui-upgrade-failure-{os.getpid()}", f"xui-upgrade-failure-recovery-{os.getpid()}"):
                 subprocess.run(["docker", "rm", "--force", name], text=True, capture_output=True, check=False, timeout=30)
 
 
