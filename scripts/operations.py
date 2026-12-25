@@ -1739,60 +1739,87 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_lock_component(component: str, item: dict[str, Any]) -> None:
+    """Atomically update one component lock after a verified service rollback."""
+    path = ROOT / "versions.lock.json"
+    lock = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(lock.get("components"), dict) or component not in lock["components"]:
+        raise OperationsError(f"Active lock is missing component {component}")
+    lock["components"][component] = item
+    temporary = path.with_name(path.name + f".{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(lock, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def cmd_rollback(args: argparse.Namespace) -> int:
     metadata, metadata_path, _ = load_backup(args.backup_id)
     service = metadata["service"]
-    if not service.startswith("aether-"):
-        raise OperationsError("Automated rollback currently supports Aether update snapshots only")
+    if service != "x-ui" and not service.startswith("aether-"):
+        raise OperationsError("This backup does not belong to a supported update service")
     if metadata.get("reason") != "pre-update" or not metadata.get("updated_image"):
-        raise OperationsError("This backup was not created by a completed Aether update")
+        raise OperationsError("This backup was not created by a completed service update")
+    if metadata.get("update_result") not in {"updated", "updated-egress-unverified"}:
+        raise OperationsError("This update is not in a rollback-eligible state")
+    component = "x-ui" if service == "x-ui" else "aether"
     validate_image_for_service(service, metadata["updated_image"])
     container = inspect_container(service)
     current_image = (container.get("Config") or {}).get("Image")
     if current_image != metadata.get("updated_image"):
-        raise OperationsError(
-            "Running image does not match this backup's updated image; refusing to overwrite current state"
-        )
+        raise OperationsError("Running image does not match this backup's updated image; refusing to overwrite current state")
     env_file = env_file_for(service)
     previous_image = metadata["image"]
-    active_image = stack.load_lock()["components"]["aether"]["image"]
-    if active_image != previous_image:
+    previous_lock = metadata.get("previous_lock")
+    if not isinstance(previous_lock, dict) or previous_lock.get("image") != previous_image:
+        raise OperationsError("Update backup does not contain a valid previous lock item")
+    validate_image_for_service(service, previous_image)
+    active_image = stack.load_lock()["components"][component]["image"]
+    if component == "aether" and active_image != previous_image:
         raise OperationsError(
             "The shared Aether lock has already changed. Per-instance rollback is blocked; "
             "use rollback-release with the pre-update backup IDs for every updated Aether instance."
         )
+    if component == "x-ui" and active_image not in {previous_image, metadata["updated_image"]}:
+        raise OperationsError("The active 3x-ui lock is neither the previous nor the updated release; refusing rollback")
     ensure_image_available(previous_image)
     confirm(f"ROLLBACK {args.backup_id}", args.yes)
-    current_image = metadata["updated_image"]
     _ensure_stopped(service, env_file)
     try:
         safety = create_snapshot(service, current_image, "pre-rollback")
     except Exception:
         _start_with_image(service, current_image, env_file)
+        _verify_started_service(service)
         raise
     try:
         restore_snapshot(args.backup_id)
         _start_with_image(service, previous_image, env_file)
-        _verify_started_aether(service)
+        _verify_started_service(service)
+        if component == "x-ui" and active_image == metadata["updated_image"]:
+            _write_lock_component(component, previous_lock)
     except Exception as rollback_error:
         print(f"Rollback failed: {rollback_error}", file=sys.stderr)
         try:
             _recover_from_safety_snapshot(service, safety["backup_id"], current_image, env_file)
         except Exception as recovery_error:
-            print(
-                f"SAFETY RECOVERY FAILED: {recovery_error}; preserve safety backup {safety['backup_id']}",
-                file=sys.stderr,
-            )
-        raise OperationsError(
-            f"Rollback did not complete; current-state safety backup={safety['backup_id']}"
-        ) from rollback_error
+            print(f"SAFETY RECOVERY FAILED: {recovery_error}; preserve safety backup {safety['backup_id']}", file=sys.stderr)
+        raise OperationsError(f"Rollback did not complete; current-state safety backup={safety['backup_id']}") from rollback_error
     metadata["update_result"] = "rolled-back"
     metadata["rolled_back_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     metadata["rollback_safety_backup_id"] = safety["backup_id"]
     write_metadata(metadata_path, metadata)
     print(f"Rolled back {service} to {previous_image}")
     print(f"Current-state safety snapshot retained: {safety['backup_id']}")
-    print("The active versions.lock.json was not changed.")
+    if component == "x-ui" and active_image == metadata["updated_image"]:
+        print("The active 3x-ui lock was restored to its previous image.")
+    else:
+        print("The active versions.lock.json was not changed.")
     return 0
 
 
