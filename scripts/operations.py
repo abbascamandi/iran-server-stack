@@ -1712,6 +1712,13 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
             _verify_started_xui()
         except Exception as update_error:
             print(f"3x-ui update failed: {update_error}", file=sys.stderr)
+            # Keep the pre-update snapshot manually rollback-eligible if automatic
+            # recovery itself fails; cmd_rollback will still require the candidate image
+            # to be the one currently running before it touches runtime data.
+            backup["update_result"] = "updated"
+            backup["updated_image"] = new_image
+            backup["updated_version"] = new_version
+            write_metadata(BACKUP_DIR / f"{backup_id}.json", backup)
             try:
                 safety_backup_id = _auto_rollback(service, backup_id, previous_image, env_file)
                 backup["update_result"] = "auto-rolled-back"
