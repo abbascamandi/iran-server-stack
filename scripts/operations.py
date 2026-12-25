@@ -2096,7 +2096,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
     p.set_defaults(func=cmd_update_xui)
 
-    p = sub.add_parser("rollback", help="Restore the snapshot and image from a previous Aether update")
+    p = sub.add_parser("rollback", help="Restore the snapshot and image from a previous service update")
     p.add_argument("backup_id")
     p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
     p.set_defaults(func=cmd_rollback)
