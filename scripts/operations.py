@@ -1663,6 +1663,82 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update_xui(args: argparse.Namespace) -> int:
+    """Update the single 3x-ui service from a digest-pinned candidate with a paired rollback."""
+    stack.render()
+    service = "x-ui"
+    new_image, new_version = candidate_image("x-ui")
+    container = inspect_container(service)
+    if not _container_running(container):
+        raise OperationsError("x-ui-panel is not running; start and verify it before updating")
+    previous_image = (container.get("Config") or {}).get("Image")
+    locked_image = stack.load_lock()["components"]["x-ui"]["image"]
+    if previous_image != locked_image:
+        raise OperationsError("Running 3x-ui image does not match the active lock; refusing an untracked upgrade")
+    validate_image_for_service(service, previous_image)
+    _verify_started_xui()
+    if new_image == previous_image:
+        print(f"x-ui already uses candidate image {new_image}; no action taken")
+        return 0
+
+    previous_lock = dict(stack.load_lock()["components"]["x-ui"])
+    env_file = env_file_for(service)
+    confirm("UPDATE x-ui", args.yes)
+    with image_override(service, new_image) as override:
+        run_compose(service, ["pull", service], env_file, override)
+        try:
+            run_compose(service, ["stop", service], env_file)
+        except Exception:
+            try:
+                _restart_if_stopped(service, previous_image, env_file)
+                _verify_started_xui()
+            except Exception as recovery_error:
+                print(f"Could not verify/restart x-ui after stop failure: {recovery_error}", file=sys.stderr)
+            raise
+        try:
+            backup = create_snapshot(service, previous_image, "pre-update")
+            backup["previous_lock"] = previous_lock
+            write_metadata(BACKUP_DIR / f"{backup['backup_id']}.json", backup)
+        except Exception:
+            _start_with_image(service, previous_image, env_file)
+            _verify_started_xui()
+            raise
+        backup_id = backup["backup_id"]
+        try:
+            run_compose(
+                service,
+                ["up", "-d", "--no-deps", "--force-recreate", "--pull", "never", service],
+                env_file, override,
+            )
+            _verify_started_xui()
+        except Exception as update_error:
+            print(f"3x-ui update failed: {update_error}", file=sys.stderr)
+            try:
+                safety_backup_id = _auto_rollback(service, backup_id, previous_image, env_file)
+                backup["update_result"] = "auto-rolled-back"
+                backup["updated_image"] = new_image
+                backup["updated_version"] = new_version
+                backup["auto_rollback_safety_backup_id"] = safety_backup_id
+                write_metadata(BACKUP_DIR / f"{backup_id}.json", backup)
+                print(
+                    f"Automatic 3x-ui rollback succeeded. Pre-update={backup_id}; failed-state safety={safety_backup_id}",
+                    file=sys.stderr,
+                )
+            except Exception as rollback_error:
+                print(f"AUTOMATIC 3x-ui ROLLBACK ALSO FAILED: {rollback_error}", file=sys.stderr)
+                print(f"Preserve backup {backup_id}; do not delete runtime data.", file=sys.stderr)
+            raise OperationsError("3x-ui update did not pass panel health checks") from update_error
+
+    backup["update_result"] = "updated"
+    backup["updated_image"] = new_image
+    backup["updated_version"] = new_version
+    write_metadata(BACKUP_DIR / f"{backup_id}.json", backup)
+    print(f"Updated only x-ui to {new_version} ({new_image})")
+    print(f"Rollback snapshot retained: {backup_id}")
+    print("The active versions.lock.json was not changed; promote it only after verification.")
+    return 0
+
+
 def cmd_rollback(args: argparse.Namespace) -> int:
     metadata, metadata_path, _ = load_backup(args.backup_id)
     service = metadata["service"]
@@ -1982,6 +2058,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("service", choices=[name for name in service_names() if name.startswith("aether-")])
     p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
     p.set_defaults(func=cmd_update_aether)
+
+    p = sub.add_parser("update-x-ui", help="Update 3x-ui from versions.lock.candidate.json with snapshot and rollback")
+    p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
+    p.set_defaults(func=cmd_update_xui)
 
     p = sub.add_parser("rollback", help="Restore the snapshot and image from a previous Aether update")
     p.add_argument("backup_id")
