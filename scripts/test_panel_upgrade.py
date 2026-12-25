@@ -267,6 +267,30 @@ def verify_synthetic_inbound_and_client(connection: sqlite3.Connection) -> None:
     if relation != [(47002, 47001)]:
         raise RuntimeError("Synthetic client-to-inbound association was lost")
 
+    subscription_inbound = connection.execute(
+        "SELECT remark, port, protocol, tag, enable FROM inbounds WHERE id = ?",
+        (SUBSCRIPTION_INBOUND_ID,),
+    ).fetchone()
+    if subscription_inbound != (
+        "CI migrated subscription inbound", SUBSCRIPTION_INBOUND_PORT, "vless",
+        "ci-migrated-subscription-inbound", 1,
+    ):
+        raise RuntimeError("Enabled subscription inbound was lost or changed during migration/rollback")
+    subscription_client = connection.execute(
+        "SELECT email, sub_id, uuid, enable FROM clients WHERE id = ?",
+        (SUBSCRIPTION_CLIENT_ID,),
+    ).fetchone()
+    if subscription_client != (
+        SUBSCRIPTION_CLIENT_EMAIL, SUBSCRIPTION_ID, SUBSCRIPTION_CLIENT_UUID, 1,
+    ):
+        raise RuntimeError("Synthetic subscription client was lost or changed during migration/rollback")
+    subscription_relation = connection.execute(
+        "SELECT client_id, inbound_id FROM client_inbounds WHERE client_id = ? AND inbound_id = ?",
+        (SUBSCRIPTION_CLIENT_ID, SUBSCRIPTION_INBOUND_ID),
+    ).fetchall()
+    if subscription_relation != [(SUBSCRIPTION_CLIENT_ID, SUBSCRIPTION_INBOUND_ID)]:
+        raise RuntimeError("Migrated subscription client-to-inbound association was lost")
+
 
 def verify_database(db_path: Path, *, expect_sentinel: bool = True) -> None:
     with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10) as connection:
