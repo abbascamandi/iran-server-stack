@@ -412,6 +412,7 @@ def main() -> int:
             )
             if not tcp_open(management_port) or not tcp_open(subscription_port):
                 raise RuntimeError("Candidate management or subscription listener did not become reachable")
+            verify_migrated_subscription(subscription_port)
             stop_panel(candidate_name)
             # The candidate image may create root-owned/private maintenance files.
             # The runtime is disposable synthetic data; make it host-readable so
