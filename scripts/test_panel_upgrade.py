@@ -311,6 +311,53 @@ def verify_database(db_path: Path, *, expect_sentinel: bool = True) -> None:
             verify_synthetic_inbound_and_client(connection)
 
 
+def verify_migrated_subscription(subscription_port: int) -> None:
+    """Fetch raw and JSON subscriptions from the candidate using migrated SQLite rows."""
+    def fetch(path: str) -> bytes:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{subscription_port}{path}",
+            headers={
+                "Host": SUBSCRIPTION_HOST,
+                "User-Agent": "iran-server-stack-ci/1.0",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"Subscription endpoint returned HTTP {response.status}")
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"Subscription endpoint returned HTTP {exc.code}") from None
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Subscription endpoint request failed: {exc.reason}") from None
+
+    raw_body = fetch(f"/sub/{SUBSCRIPTION_ID}")
+    try:
+        raw_text = base64.b64decode(raw_body, validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        raise RuntimeError("Migrated raw subscription was not valid base64-encoded UTF-8") from None
+    expected_link = (
+        f"vless://{SUBSCRIPTION_CLIENT_UUID}@{SUBSCRIPTION_HOST}:"
+        f"{SUBSCRIPTION_INBOUND_PORT}"
+    )
+    if expected_link not in raw_text:
+        raise RuntimeError("Raw subscription did not contain the migrated VLESS client and inbound")
+
+    json_body = fetch(f"/json/{SUBSCRIPTION_ID}")
+    try:
+        parsed = json.loads(json_body)
+    except (ValueError, UnicodeDecodeError):
+        raise RuntimeError("Migrated JSON subscription endpoint did not return valid JSON") from None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("outbounds"), list):
+        raise RuntimeError("Migrated JSON subscription did not contain an outbounds array")
+    serialized = json.dumps(parsed, sort_keys=True)
+    if (
+        SUBSCRIPTION_CLIENT_UUID not in serialized
+        or SUBSCRIPTION_HOST not in serialized
+        or str(SUBSCRIPTION_INBOUND_PORT) not in serialized
+    ):
+        raise RuntimeError("JSON subscription did not contain the migrated VLESS client and inbound")
+    print("PASS: candidate HTTP subscription endpoints rendered the migrated SQLite VLESS client/inbound as raw and JSON subscriptions.")
 
 
 def seed_sentinel(db_path: Path) -> None:
