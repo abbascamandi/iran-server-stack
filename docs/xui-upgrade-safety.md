@@ -24,14 +24,24 @@ separate reviewed decision.
 4. SQLite reports PRAGMA integrity_check = ok; the synthetic settings row,
    configured subPort, disabled inbound record, client record, and their
    association survive migration.
-5. Restoring the pre-update snapshot restores the database and both auxiliary
+5. The v3.13.0 candidate serves both the raw /sub/{subId} and JSON
+   /json/{subId} HTTP endpoints using the enabled synthetic VLESS client,
+   inbound, and client_inbounds association stored in the migrated SQLite
+   database. The test checks the emitted UUID, subscriber host, and inbound
+   port rather than only calling the subscription generator in isolation.
+6. Restoring the pre-update snapshot restores the database and both auxiliary
    directories, and the baseline v3.12.0 image starts again with the restored
-   data.
+   data and both synthetic client/inbound fixtures.
 
-The synthetic inbound is disabled and uses port 0; it is a database migration
-fixture, not a live Xray traffic test. The upgrade test does not prove real
-client connectivity, subscription rendering, custom routing behavior, or
-compatibility of every stored Xray configuration.
+The disabled port-0 inbound remains a migration sentinel. A second enabled,
+synthetic VLESS inbound/client pair is used for the subscription check; it
+uses a documentation-only subscriber hostname and a high test port. The test
+requests the candidate's actual HTTP subscription endpoints after migration,
+but it does not prove public client connectivity, TLS/certificate behavior,
+custom routing behavior, or compatibility of every stored Xray configuration.
+The separate release-level subscription test covers a local Xray client-to-
+server traffic path using generated subscription JSON, but it does not use this
+migrated SQLite fixture for that traffic test.
 
 ## v3.13.0 geodata compatibility
 
@@ -92,7 +102,12 @@ production inbound/client record renders correctly after upgrade.
   Clients using those JSON subscriptions should run Xray-core 25.10.15 or newer.
 - Regional Iran/Russia geo databases are no longer bundled in the Docker image.
   They are downloaded on demand, so the server must be able to reach the
-  configured upstream when a config first names them.
+  configured upstream when a config first names them. In the v3.13.0 installer
+  script, Iran assets (geoip_IR.dat and geosite_IR.dat) come from
+  FDeghy/Iran-v2ray-rules; this is distinct from the global
+  Loyalsoldier/v2ray-rules-dat source. The exact source selection is visible
+  in the v3.13.0 x-ui.sh:
+  https://github.com/MHSanaei/3x-ui/blob/v3.13.0/x-ui.sh
 - On PostgreSQL the panel holds a session-level lock; installations using a
   pooler need session pooling or a direct connection.
 
