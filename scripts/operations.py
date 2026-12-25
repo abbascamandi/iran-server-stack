@@ -1326,6 +1326,37 @@ def _verify_started_aether(service: str) -> None:
         raise OperationsError(f"{service} listener 127.0.0.1:{port} did not recover")
 
 
+def _verify_started_xui() -> None:
+    """Wait for the panel's TCP, database, and private HTTP health checks."""
+    deadline = time.monotonic() + 120
+    last_detail = "panel has not completed startup"
+    while time.monotonic() < deadline:
+        container = inspect_container("x-ui")
+        if not _container_running(container):
+            raise OperationsError("x-ui-panel did not return to the running state")
+        try:
+            panel_port = int(_panel_env_value("XUI_PORT", "2053"))
+            subscription_port = int(_panel_env_value("XUI_SUB_PORT", "18443"))
+            base_path = _panel_env_value("XUI_INIT_WEB_BASE_PATH", "")
+            status, detail = panel_application_health(
+                panel_port, subscription_port, RUNTIME_DIR / "3xui" / "x-ui.db", base_path
+            )
+            if status == "HEALTHY":
+                return
+            last_detail = f"{status}: {detail}"
+        except (ValueError, OperationsError) as exc:
+            last_detail = str(exc)
+        time.sleep(2)
+    raise OperationsError(f"x-ui-panel did not pass health checks before timeout: {last_detail}")
+
+
+def _verify_started_service(service: str) -> None:
+    if service == "x-ui":
+        _verify_started_xui()
+    else:
+        _verify_started_aether(service)
+
+
 def _recover_from_safety_snapshot(
     service: str,
     safety_backup_id: str,
@@ -1335,7 +1366,7 @@ def _recover_from_safety_snapshot(
     _ensure_stopped(service, env_file)
     restore_snapshot(safety_backup_id)
     _start_with_image(service, safety_image, env_file)
-    _verify_started_aether(service)
+    _verify_started_service(service)
 
 
 def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: Path) -> str:
@@ -1350,7 +1381,7 @@ def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: 
     except Exception as snapshot_error:
         try:
             _start_with_image(service, current_image, env_file)
-            _verify_started_aether(service)
+            _verify_started_service(service)
         except Exception as recovery_error:
             raise OperationsError(
                 f"Safety snapshot failed: {snapshot_error}; "
@@ -1366,7 +1397,7 @@ def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: 
     try:
         restore_snapshot(backup_id)
         _start_with_image(service, previous_image, env_file)
-        _verify_started_aether(service)
+        _verify_started_service(service)
     except Exception as rollback_error:
         try:
             _recover_from_safety_snapshot(service, safety["backup_id"], current_image, env_file)
