@@ -1527,8 +1527,7 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
                 recovered = inspect_container(service)
                 if not _container_running(recovered):
                     raise OperationsError("Safety snapshot restored but service did not return to running")
-                if service.startswith("aether-"):
-                    _verify_started_aether(service)
+                _verify_started_service(service)
         except Exception as recovery_error:
             print(
                 f"SAFETY RESTORE ALSO FAILED: {recovery_error}",
