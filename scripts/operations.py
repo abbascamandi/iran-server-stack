@@ -695,7 +695,7 @@ def cmd_backup_list(args: argparse.Namespace) -> int:
             continue
         size = (BACKUP_DIR / metadata["archive"]).stat().st_size
         print(f"{backup_id} | {metadata['service']} | {metadata['reason']} | "
-              f"{metadata['created_at']} | {size} bytes | VERIFIED")
+              f"{metadata['created_at']} | {size} bytes | CHECKSUM OK")
     return 0
 
 
