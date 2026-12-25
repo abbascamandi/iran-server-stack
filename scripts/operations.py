@@ -181,7 +181,7 @@ def inspect_container_optional(service: str) -> dict[str, Any] | None:
         raise OperationsError(f"Docker returned invalid container data for {container_name}")
     return container
 
-def validate_container_scope(service: str, container: dict[str, Any]) -> None:
+def validate_container_scope(service: str, container: dict[str, Any], *, require_host_network: bool = True) -> None:
     """Reject containers not owned by this Compose project and checkout."""
     labels = (container.get("Config") or {}).get("Labels") or {}
     if labels.get("com.docker.compose.project") != PROJECT_NAME:
@@ -213,7 +213,7 @@ def validate_container_scope(service: str, container: dict[str, Any]) -> None:
     } - expected_mounts
     if unexpected_binds:
         raise OperationsError(f"Refusing to operate on {service}: unexpected host bind mount detected")
-    if service == "x-ui" and (container.get("HostConfig") or {}).get("NetworkMode") != "host":
+    if service == "x-ui" and require_host_network and (container.get("HostConfig") or {}).get("NetworkMode") != "host":
         raise OperationsError("Refusing to operate on x-ui: container is not using the expected host network")
     if service.startswith("aether-"):
         instance_id = _service_id(service)
