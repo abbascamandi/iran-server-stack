@@ -1401,5 +1401,33 @@ class PanelHealthTests(unittest.TestCase):
             self.assertTrue((directory / f"{new_id}.json").exists())
 
 
+    def test_restore_snapshot_refuses_low_space_before_removing_runtime(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            existing = data / "existing.txt"
+            existing.write_text("keep-me", encoding="utf-8")
+            backup_dir = root / "backups"
+            backup_dir.mkdir()
+            backup_id = "20261225T010101Z-aether-h2-1234abcd"
+            archive_path = backup_dir / f"{backup_id}.tar.gz"
+            source_dir = root / "fixture" / "runtime" / "aether" / "h2"
+            source_dir.mkdir(parents=True)
+            (source_dir / "new.txt").write_bytes(b"n" * 4096)
+            with tarfile.open(archive_path, "w:gz") as archive:
+                archive.add(source_dir.parent.parent.parent, arcname="runtime")
+            metadata = {
+                "backup_id": backup_id,
+                "service": "aether-h2",
+                "roots": ["runtime/aether/h2", "runtime/env/h2.env"],
+            }
+            with patch.object(operations, "ROOT", root), patch.object(operations, "RUNTIME_DIR", runtime), patch.object(operations, "BACKUP_DIR", backup_dir), patch.object(operations, "load_backup", return_value=(metadata, backup_dir / f"{backup_id}.json", archive_path)), patch.object(operations.shutil, "disk_usage", return_value=SimpleNamespace(free=1)):
+                with self.assertRaisesRegex(operations.OperationsError, "Insufficient disk space for restore"):
+                    operations.restore_snapshot(backup_id)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep-me")
+
+
 if __name__ == "__main__":
     unittest.main()

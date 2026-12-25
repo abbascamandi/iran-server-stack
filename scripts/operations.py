@@ -1023,6 +1023,22 @@ def restore_snapshot(backup_id: str) -> dict[str, Any]:
             f"Backup archive validation failed: {exc}"
         ) from exc
 
+    # Check capacity before deleting any current runtime data. The existing roots
+    # are counted as reclaimable space because extraction starts only after removal.
+    expanded_bytes = sum(member.size for member in members if member.isfile())
+    current_bytes = estimate_snapshot_bytes([ROOT / relative for relative in expected_roots])
+    try:
+        free_bytes = shutil.disk_usage(ROOT).free
+    except OSError as exc:
+        raise OperationsError("Could not determine free disk space for restore") from exc
+    required_free = expanded_bytes + BACKUP_MIN_FREE_BYTES
+    if free_bytes + current_bytes < required_free:
+        raise OperationsError(
+            f"Insufficient disk space for restore: need {required_free} bytes after replacing "
+            f"current runtime data, have at most {free_bytes + current_bytes} bytes; "
+            "current runtime data was not modified"
+        )
+
     # Phase 2: Check runtime parent paths before removing existing data.
     for relative in expected_roots:
         cursor = ROOT
