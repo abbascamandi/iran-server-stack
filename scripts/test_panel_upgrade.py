@@ -114,7 +114,16 @@ def insert_fixture_row(connection: sqlite3.Connection, table: str, values: dict[
     columns = table_columns(connection, table)
     selected = {key: value for key, value in values.items() if key in columns}
     if not selected:
-        raise RuntimeError(f"Synthetic fixture table {table} has no expected columns")
+        objects = connection.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+        ).fetchall()
+        schema = "; ".join(
+            f"{kind}:{name}={sql or '<no SQL>'}" for kind, name, sql in objects
+        )
+        raise RuntimeError(
+            f"Synthetic fixture table {table} has no expected columns; "
+            f"available SQLite objects: {schema or '<none>'}"
+        )
     names = ", ".join('"' + name + '"' for name in selected)
     placeholders = ", ".join("?" for _ in selected)
     connection.execute(
