@@ -6,6 +6,7 @@ from production and all runtime files live in a TemporaryDirectory.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import socket
@@ -14,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +35,13 @@ SUB_PORT = 18443
 STARTUP_TIMEOUT = 120
 SENTINEL_KEY = "iran_server_stack_upgrade_test"
 SENTINEL_VALUE = "synthetic-data-must-survive-upgrade-and-rollback"
+SUBSCRIPTION_INBOUND_ID = 47003
+SUBSCRIPTION_CLIENT_ID = 47004
+SUBSCRIPTION_CLIENT_EMAIL = "ci-migrated-subscription-client@example.invalid"
+SUBSCRIPTION_CLIENT_UUID = "00000000-0000-4000-8000-000000004704"
+SUBSCRIPTION_ID = "ci-migrated-subscription-id"
+SUBSCRIPTION_INBOUND_PORT = 62001
+SUBSCRIPTION_HOST = "subscription.example.invalid"
 
 
 def run(command: list[str], *, check: bool = True, timeout: int = 90) -> str:
