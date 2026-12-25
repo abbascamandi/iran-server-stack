@@ -379,5 +379,87 @@ class ReleaseTests(unittest.TestCase):
             latest.assert_not_called()
             resolve.assert_not_called()
 
+    def test_xui_promotion_updates_only_panel_lock_after_deployment_verification(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            lock_path = root / "versions.lock.json"
+            candidate_path = root / "versions.lock.candidate.json"
+            policy_path = root / "versions.policy.json"
+            repository = "ghcr.io/mhsanaei/3x-ui"
+            digest = "sha256:" + "d" * 64
+            old_aether = {"version": "v2.5.0", "image": "keep-aether"}
+            lock = {"components": {
+                "aether": old_aether,
+                "x-ui": {"repository": repository, "version": "v3.12.0",
+                         "digest": "sha256:" + "a" * 64,
+                         "image": repository + "@sha256:" + "a" * 64},
+            }}
+            candidate = {"components": {"x-ui": {
+                "repository": repository, "version": "v3.13.0", "digest": digest,
+                "image": repository + "@" + digest,
+                "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.0",
+            }}}
+            lock_path.write_text(json.dumps(lock), encoding="utf-8")
+            candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+            policy_path.write_text(json.dumps({"x-ui": {"github_repo": "MHSanaei/3x-ui"}}), encoding="utf-8")
+            with patch.object(releases, "ROOT", root), \
+                 patch.object(releases, "LOCK_FILE", lock_path), \
+                 patch.object(releases, "CANDIDATE_FILE", candidate_path), \
+                 patch.object(releases, "POLICY_FILE", policy_path), \
+                 patch.object(releases, "verify_xui_deployed") as verify, \
+                 patch("builtins.input", return_value="PROMOTE x-ui"):
+                releases.promote_candidate("x-ui")
+            verify.assert_called_once_with(repository + "@" + digest)
+            result = json.loads(lock_path.read_text(encoding="utf-8"))
+            self.assertEqual(result["components"]["x-ui"]["version"], "v3.13.0")
+            self.assertEqual(result["components"]["aether"], old_aether)
+
+    def test_xui_deployment_verifier_requires_host_network_and_all_runtime_mounts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for relative in ("runtime/3xui", "runtime/acme", "runtime/certs"):
+                (root / relative).mkdir(parents=True)
+            image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "d" * 64
+            container = {
+                "Config": {"Image": image, "Labels": {
+                    "com.docker.compose.project": "iran-server-stack",
+                    "com.docker.compose.service": "x-ui",
+                }},
+                "State": {"Running": True},
+                "HostConfig": {"NetworkMode": "host"},
+                "Mounts": [
+                    {"Type": "bind", "Source": str(root / "runtime/3xui"), "Destination": "/etc/x-ui"},
+                    {"Type": "bind", "Source": str(root / "runtime/acme"), "Destination": "/root/.acme.sh"},
+                    {"Type": "bind", "Source": str(root / "runtime/certs"), "Destination": "/root/cert"},
+                ],
+            }
+            inspect = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
+            health = SimpleNamespace(returncode=0, stdout="x-ui: HEALTHY", stderr="")
+            with patch.object(releases, "ROOT", root), \
+                 patch.object(releases.subprocess, "run", side_effect=[inspect, health]) as run:
+                releases.verify_xui_deployed(image)
+            self.assertEqual(run.call_count, 2)
+
+    def test_xui_deployment_verifier_rejects_non_host_network(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "d" * 64
+            container = {
+                "Config": {"Image": image, "Labels": {
+                    "com.docker.compose.project": "iran-server-stack",
+                    "com.docker.compose.service": "x-ui",
+                }},
+                "State": {"Running": True},
+                "HostConfig": {"NetworkMode": "bridge"},
+                "Mounts": [],
+            }
+            inspect = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
+            with patch.object(releases, "ROOT", root), \
+                 patch.object(releases.subprocess, "run", return_value=inspect) as run:
+                with self.assertRaises(releases.ReleaseError):
+                    releases.verify_xui_deployed(image)
+            self.assertEqual(run.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
