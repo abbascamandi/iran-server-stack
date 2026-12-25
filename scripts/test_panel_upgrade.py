@@ -41,7 +41,7 @@ SUBSCRIPTION_CLIENT_EMAIL = "ci-migrated-subscription-client@example.invalid"
 SUBSCRIPTION_CLIENT_UUID = "00000000-0000-4000-8000-000000004704"
 SUBSCRIPTION_ID = "ci-migrated-subscription-id"
 SUBSCRIPTION_INBOUND_PORT = 62001
-SUBSCRIPTION_HOST = "subscription.example.invalid"
+SUBSCRIPTION_HOST = "203.0.113.10"
 
 
 def run(command: list[str], *, check: bool = True, timeout: int = 90) -> str:
@@ -182,7 +182,7 @@ def seed_synthetic_inbound_and_client(db_path: Path) -> None:
             "settings": '{"clients":[],"decryption":"none"}',
             "stream_settings": '{"network":"tcp","security":"none"}',
             "tag": "ci-synthetic-upgrade-inbound", "sniffing": '{"enabled":false}',
-            "share_addr_strategy": "node", "share_addr": "", "disable_flow": 0,
+            "share_addr_strategy": "custom", "share_addr": SUBSCRIPTION_HOST, "disable_flow": 0,
             "origin_node_guid": "",
         })
         insert_fixture_row(connection, "clients", {
@@ -204,7 +204,7 @@ def seed_synthetic_inbound_and_client(db_path: Path) -> None:
             "total": 0, "remark": "CI migrated subscription inbound",
             "sub_sort_index": 2, "exclude_from_sub": 0, "enable": 1,
             "expiry_time": 0, "traffic_reset": "never", "traffic_reset_day": 1,
-            "last_traffic_reset_time": 0, "listen": "0.0.0.0",
+            "last_traffic_reset_time": 0, "listen": "",
             "port": SUBSCRIPTION_INBOUND_PORT, "protocol": "vless",
             "settings": json.dumps({
                 "clients": [{
@@ -309,6 +309,23 @@ def verify_database(db_path: Path, *, expect_sentinel: bool = True) -> None:
             raise RuntimeError("subPort changed or became ambiguous during migration")
         if expect_sentinel:
             verify_synthetic_inbound_and_client(connection)
+            settings = dict(connection.execute(
+                "SELECT key, value FROM settings WHERE key IN ('subEnable', 'subJsonEnable', 'subPath', 'subJsonPath')"
+            ).fetchall())
+            if settings.get("subEnable") != "true" or settings.get("subJsonEnable") != "true":
+                raise RuntimeError("Synthetic subscription HTTP endpoints are not enabled in the migrated panel settings")
+            if settings.get("subPath") != "/sub/" or settings.get("subJsonPath") != "/json/":
+                raise RuntimeError("Migrated panel subscription paths differ from the expected defaults")
+            matched = connection.execute(
+                """SELECT inbounds.id FROM inbounds
+                   JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id
+                   JOIN clients ON clients.id = client_inbounds.client_id
+                   WHERE clients.sub_id = ? AND inbounds.enable = 1
+                     AND inbounds.protocol = 'vless'""",
+                (SUBSCRIPTION_ID,),
+            ).fetchall()
+            if matched != [(SUBSCRIPTION_INBOUND_ID,)]:
+                raise RuntimeError("SQLite subscription lookup does not resolve the synthetic VLESS inbound")
 
 
 def verify_migrated_subscription(subscription_port: int) -> None:
@@ -317,7 +334,7 @@ def verify_migrated_subscription(subscription_port: int) -> None:
         request = urllib.request.Request(
             f"http://127.0.0.1:{subscription_port}{path}",
             headers={
-                "Host": SUBSCRIPTION_HOST,
+                "Host": "127.0.0.1",
                 "User-Agent": "iran-server-stack-ci/1.0",
             },
         )
