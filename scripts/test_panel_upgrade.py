@@ -330,7 +330,7 @@ def verify_migrated_subscription(subscription_port: int) -> None:
                         raise RuntimeError(f"Subscription endpoint returned HTTP {response.status}")
                     return response.read()
             except urllib.error.HTTPError as exc:
-                raise RuntimeError(f"Subscription endpoint returned HTTP {exc.code}") from None
+                raise RuntimeError(f"Subscription endpoint {path} returned HTTP {exc.code}") from None
             except (urllib.error.URLError, OSError) as exc:
                 last_error = exc if isinstance(exc, OSError) else OSError(str(exc.reason))
                 time.sleep(1)
