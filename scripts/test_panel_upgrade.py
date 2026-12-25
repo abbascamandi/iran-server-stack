@@ -197,6 +197,52 @@ def seed_synthetic_inbound_and_client(db_path: Path) -> None:
         insert_fixture_row(connection, "client_inbounds", {
             "client_id": 47002, "inbound_id": 47001, "flow_override": "",
         })
+        # Keep the disabled port-0 migration sentinel above, and add a separate
+        # enabled VLESS fixture for the candidate's actual subscription routes.
+        insert_fixture_row(connection, "inbounds", {
+            "id": SUBSCRIPTION_INBOUND_ID, "user_id": 1, "up": 0, "down": 0,
+            "total": 0, "remark": "CI migrated subscription inbound",
+            "sub_sort_index": 2, "exclude_from_sub": 0, "enable": 1,
+            "expiry_time": 0, "traffic_reset": "never", "traffic_reset_day": 1,
+            "last_traffic_reset_time": 0, "listen": "0.0.0.0",
+            "port": SUBSCRIPTION_INBOUND_PORT, "protocol": "vless",
+            "settings": json.dumps({
+                "clients": [{
+                    "id": SUBSCRIPTION_CLIENT_UUID,
+                    "email": SUBSCRIPTION_CLIENT_EMAIL,
+                    "flow": "",
+                }],
+                "decryption": "none",
+            }),
+            "stream_settings": '{"network":"tcp","security":"none"}',
+            "tag": "ci-migrated-subscription-inbound",
+            "sniffing": '{"enabled":false}',
+            "share_addr_strategy": "node", "share_addr": "", "disable_flow": 0,
+            "origin_node_guid": "",
+        })
+        insert_fixture_row(connection, "clients", {
+            "id": SUBSCRIPTION_CLIENT_ID,
+            "email": SUBSCRIPTION_CLIENT_EMAIL,
+            "sub_id": SUBSCRIPTION_ID,
+            "uuid": SUBSCRIPTION_CLIENT_UUID,
+            "enable": 1, "total_gb": 0, "expiry_time": 0, "limit_ip": 0,
+            "traffic_reset": "never", "traffic_reset_day": 1,
+            "comment": "Synthetic CI subscription fixture; not a real user",
+            "sync_orphaned_at": 0, "sync_orphaned_by": 0,
+        })
+        insert_fixture_row(connection, "client_inbounds", {
+            "client_id": SUBSCRIPTION_CLIENT_ID,
+            "inbound_id": SUBSCRIPTION_INBOUND_ID,
+            "flow_override": "",
+        })
+        # The JSON route is registered from this setting during panel startup.
+        updated = connection.execute(
+            "UPDATE settings SET value = 'true' WHERE key = 'subJsonEnable'"
+        ).rowcount
+        if updated == 0:
+            connection.execute(
+                "INSERT INTO settings(key, value) VALUES ('subJsonEnable', 'true')"
+            )
         connection.commit()
 
 
