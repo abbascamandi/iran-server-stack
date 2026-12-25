@@ -321,15 +321,22 @@ def verify_migrated_subscription(subscription_port: int) -> None:
                 "User-Agent": "iran-server-stack-ci/1.0",
             },
         )
-        try:
-            with urllib.request.urlopen(request, timeout=15) as response:
-                if response.status != 200:
-                    raise RuntimeError(f"Subscription endpoint returned HTTP {response.status}")
-                return response.read()
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"Subscription endpoint returned HTTP {exc.code}") from None
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"Subscription endpoint request failed: {exc.reason}") from None
+        deadline = time.monotonic() + 30
+        last_error: OSError | None = None
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    if response.status != 200:
+                        raise RuntimeError(f"Subscription endpoint returned HTTP {response.status}")
+                    return response.read()
+            except urllib.error.HTTPError as exc:
+                raise RuntimeError(f"Subscription endpoint returned HTTP {exc.code}") from None
+            except (urllib.error.URLError, OSError) as exc:
+                last_error = exc if isinstance(exc, OSError) else OSError(str(exc.reason))
+                time.sleep(1)
+        raise RuntimeError(
+            f"Subscription endpoint did not become ready within 30 seconds: {last_error}"
+        ) from None
 
     raw_body = fetch(f"/sub/{SUBSCRIPTION_ID}")
     try:
