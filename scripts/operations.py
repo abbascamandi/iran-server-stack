@@ -213,6 +213,8 @@ def validate_container_scope(service: str, container: dict[str, Any]) -> None:
     } - expected_mounts
     if unexpected_binds:
         raise OperationsError(f"Refusing to operate on {service}: unexpected host bind mount detected")
+    if service == "x-ui" and (container.get("HostConfig") or {}).get("NetworkMode") != "host":
+        raise OperationsError("Refusing to operate on x-ui: container is not using the expected host network")
     if service.startswith("aether-"):
         instance_id = _service_id(service)
         instance = next((item for item in stack.load_instances() if item["id"] == instance_id), None)
@@ -1490,8 +1492,7 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
                     raise OperationsError(
                         "Service did not return to running state"
                     )
-                if service.startswith("aether-"):
-                    _verify_started_aether(service)
+                _verify_started_service(service)
             except Exception as recovery_error:
                 message = (
                     f"Safety snapshot creation failed: {snapshot_error}. "
@@ -1510,8 +1511,7 @@ def cmd_restore_backup(args: argparse.Namespace) -> int:
             restored_container = inspect_container(service)
             if not _container_running(restored_container):
                 raise OperationsError("Service did not reach the running state after restore")
-            if service.startswith("aether-"):
-                _verify_started_aether(service)
+            _verify_started_service(service)
     except Exception as restore_error:
         print(f"Restore failed: {restore_error}", file=sys.stderr)
         try:
