@@ -182,7 +182,7 @@ def seed_synthetic_inbound_and_client(db_path: Path) -> None:
             "settings": '{"clients":[],"decryption":"none"}',
             "stream_settings": '{"network":"tcp","security":"none"}',
             "tag": "ci-synthetic-upgrade-inbound", "sniffing": '{"enabled":false}',
-            "share_addr_strategy": "custom", "share_addr": SUBSCRIPTION_HOST, "disable_flow": 0,
+            "share_addr_strategy": "node", "share_addr": "", "disable_flow": 0,
             "origin_node_guid": "",
         })
         insert_fixture_row(connection, "clients", {
@@ -217,7 +217,7 @@ def seed_synthetic_inbound_and_client(db_path: Path) -> None:
             "stream_settings": '{"network":"tcp","security":"none"}',
             "tag": "ci-migrated-subscription-inbound",
             "sniffing": '{"enabled":false}',
-            "share_addr_strategy": "node", "share_addr": "", "disable_flow": 0,
+            "share_addr_strategy": "custom", "share_addr": SUBSCRIPTION_HOST, "disable_flow": 0,
             "origin_node_guid": "",
         })
         insert_fixture_row(connection, "clients", {
