@@ -1,4 +1,5 @@
 import importlib.util
+import tarfile
 import json
 import sys
 import tempfile
@@ -1346,6 +1347,87 @@ class PanelHealthTests(unittest.TestCase):
             link = Path(temp_dir) / "linked.db"
             link.symlink_to(target)
             self.assertIsNone(operations._panel_database_subscription_port(link))
+
+
+    def test_require_backup_space_refuses_when_disk_is_full(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            data = root / "runtime" / "aether" / "h2"
+            data.mkdir(parents=True)
+            (data / "state.bin").write_bytes(b"x" * 1024)
+            with patch.object(operations, "BACKUP_DIR", root / "backups"), patch.object(operations.shutil, "disk_usage", return_value=SimpleNamespace(free=1)):
+                with self.assertRaisesRegex(operations.OperationsError, "Insufficient disk space"):
+                    operations.require_backup_space([data])
+
+    def test_snapshot_removes_temporary_archive_after_write_failure(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            (data / "state.txt").write_text("state", encoding="utf-8")
+            backup_dir = root / "backups"
+            with patch.object(operations, "ROOT", root), patch.object(operations, "RUNTIME_DIR", runtime), patch.object(operations, "BACKUP_DIR", backup_dir), patch.object(operations, "require_backup_space", return_value=1), patch.object(operations.tarfile, "open", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    operations.create_snapshot("aether-h2", "ghcr.io/cluvexstudio/aether@sha256:" + "b" * 64, "unit-test")
+            self.assertEqual(list(backup_dir.iterdir()), [])
+
+    def test_backup_prune_dry_run_does_not_remove_anything(self):
+        records = [
+            ("20261221T000000Z-aether-h2-00000001", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-21T00:00:00+00:00"}, None),
+            ("20261222T000000Z-aether-h2-00000002", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-22T00:00:00+00:00"}, None),
+            ("20261223T000000Z-aether-h2-00000003", {"service":"aether-h2","reason":"pre-restore","created_at":"2026-12-23T00:00:00+00:00"}, None),
+        ]
+        with patch.object(operations, "_backup_inventory", return_value=records):
+            result = operations.cmd_backup_prune(SimpleNamespace(keep=1, apply=False, yes=False))
+        self.assertEqual(result, 0)
+
+    def test_backup_prune_apply_only_deletes_old_manual_backup(self):
+        records = [
+            ("20261221T000000Z-aether-h2-00000001", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-21T00:00:00+00:00"}, None),
+            ("20261222T000000Z-aether-h2-00000002", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-22T00:00:00+00:00"}, None),
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            old_id = records[0][0]
+            new_id = records[1][0]
+            for backup_id in (old_id, new_id):
+                (directory / f"{backup_id}.json").write_text("{}", encoding="utf-8")
+                (directory / f"{backup_id}.tar.gz").write_bytes(b"archive")
+            with patch.object(operations, "_backup_inventory", return_value=records), patch.object(operations, "BACKUP_DIR", directory), patch.object(operations, "confirm") as confirm:
+                result = operations.cmd_backup_prune(SimpleNamespace(keep=1, apply=True, yes=False))
+            self.assertEqual(result, 0)
+            confirm.assert_called_once_with("PRUNE MANUAL BACKUPS", False)
+            self.assertFalse((directory / f"{old_id}.json").exists())
+            self.assertTrue((directory / f"{new_id}.json").exists())
+
+
+    def test_restore_snapshot_refuses_low_space_before_removing_runtime(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            existing = data / "existing.txt"
+            existing.write_text("keep-me", encoding="utf-8")
+            backup_dir = root / "backups"
+            backup_dir.mkdir()
+            backup_id = "20261225T010101Z-aether-h2-1234abcd"
+            archive_path = backup_dir / f"{backup_id}.tar.gz"
+            source_dir = root / "fixture" / "runtime" / "aether" / "h2"
+            source_dir.mkdir(parents=True)
+            (source_dir / "new.txt").write_bytes(b"n" * 4096)
+            with tarfile.open(archive_path, "w:gz") as archive:
+                archive.add(source_dir, arcname="runtime/aether/h2")
+            metadata = {
+                "backup_id": backup_id,
+                "service": "aether-h2",
+                "roots": ["runtime/aether/h2", "runtime/env/h2.env"],
+            }
+            with patch.object(operations, "ROOT", root), patch.object(operations, "RUNTIME_DIR", runtime), patch.object(operations, "BACKUP_DIR", backup_dir), patch.object(operations, "load_backup", return_value=(metadata, backup_dir / f"{backup_id}.json", archive_path)), patch.object(operations.shutil, "disk_usage", return_value=SimpleNamespace(free=1)):
+                with self.assertRaisesRegex(operations.OperationsError, "Insufficient disk space for restore"):
+                    operations.restore_snapshot(backup_id)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep-me")
 
 
 if __name__ == "__main__":
