@@ -1012,6 +1012,13 @@ class OperationsTests(unittest.TestCase):
             "image": previous_image,
             "updated_image": updated_image,
             "update_result": "updated",
+            "previous_lock": {
+                "repository": "ghcr.io/cluvexstudio/aether",
+                "version": "v1.0.0",
+                "digest": "sha256:" + "1" * 64,
+                "image": previous_image,
+                "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+            },
         }
         container = {"Config": {"Image": updated_image}, "State": {"Running": True}}
         env_file = Path("/tmp/.env")
@@ -1027,7 +1034,7 @@ class OperationsTests(unittest.TestCase):
              patch.object(operations, "create_snapshot", return_value={"backup_id": "safety-id"}) as snapshot, \
              patch.object(operations, "restore_snapshot") as restore, \
              patch.object(operations, "_start_with_image") as start, \
-             patch.object(operations, "_verify_started_aether"), \
+             patch.object(operations, "_verify_started_service"), \
              patch.object(operations, "write_metadata") as write:
             result = operations.cmd_rollback(SimpleNamespace(backup_id=metadata["backup_id"], yes=True))
         self.assertEqual(result, 0)
