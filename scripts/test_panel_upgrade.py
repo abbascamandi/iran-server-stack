@@ -235,14 +235,22 @@ def seed_synthetic_inbound_and_client(db_path: Path) -> None:
             "inbound_id": SUBSCRIPTION_INBOUND_ID,
             "flow_override": "",
         })
-        # The JSON route is registered from this setting during panel startup.
-        updated = connection.execute(
-            "UPDATE settings SET value = 'true' WHERE key = 'subJsonEnable'"
-        ).rowcount
-        if updated == 0:
-            connection.execute(
-                "INSERT INTO settings(key, value) VALUES ('subJsonEnable', 'true')"
-            )
+        # Subscription routes and paths are read once during panel startup.
+        # Persist the expected defaults explicitly rather than relying on
+        # SettingService fallback values that may not have database rows yet.
+        for key, value in (
+            ("subEnable", "true"),
+            ("subJsonEnable", "true"),
+            ("subPath", "/sub/"),
+            ("subJsonPath", "/json/"),
+        ):
+            updated = connection.execute(
+                "UPDATE settings SET value = ? WHERE key = ?", (value, key)
+            ).rowcount
+            if updated == 0:
+                connection.execute(
+                    "INSERT INTO settings(key, value) VALUES (?, ?)", (key, value)
+                )
         connection.commit()
 
 
