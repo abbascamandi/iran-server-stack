@@ -592,6 +592,8 @@ def main() -> int:
                 ), patch.object(
                     operations, "_start_with_image",
                 ), patch.object(
+                    operations, "_verify_started_service",
+                ), patch.object(
                     operations, "validate_container_scope",
                 ), patch.object(
                     operations, "create_snapshot",

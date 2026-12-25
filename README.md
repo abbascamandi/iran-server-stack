@@ -211,6 +211,29 @@ sudo python3 scripts/operations.py update-aether aether-psiphon
 
 می‌توان نمونه‌ها را یکی‌یکی به‌روزرسانی کرد؛ بعد از به‌روزرسانی اول، نمونهٔ بعدی نیز candidate یا image فعلی lock را می‌پذیرد. به همین دلیل در طول rollout، `versions.lock.json` را هنوز promote نکن.
 
+برای ارتقای پنل 3x-ui نیز پس از ساخت candidate، ابتدا سلامت نسخهٔ فعلی را بررسی کن و سپس فقط سرویس پنل را ارتقا بده:
+
+```bash
+python3 scripts/operations.py health x-ui
+sudo python3 scripts/operations.py update-x-ui
+```
+
+این دستور پیش از توقف پنل، image کاندید را pull می‌کند؛ سپس از دیتابیس پنل، ACME و گواهی‌ها snapshot می‌گیرد و فقط سرویس `x-ui` را recreate می‌کند. موفقیت ارتقا به اجرای کانتینر محدود نیست: هر دو TCP listener، مقدار `subPort` در SQLite و پاسخ HTTP مسیر خصوصی پنل باید سالم باشند. در صورت شکست این بررسی‌ها، ابزار تلاش می‌کند دیتابیس و هر دو پوشهٔ گواهی را همراه image قبلی به‌صورت خودکار بازیابی کند. شناسهٔ بکاپ پیش از ارتقا را نگه دار.
+
+پس از بررسی پنل و تست اشتراک‌ها، lock را promote کن:
+
+```bash
+python3 scripts/releases.py promote x-ui
+```
+
+این فرمان فقط وقتی lock را تغییر می‌دهد که کانتینر candidate را با مالکیت Compose، شبکهٔ host، هر سه mount مورد انتظار و health check موفق اجرا کند. برای rollback قبل یا بعد از promote، از شناسهٔ بکاپ ارتقا استفاده کن:
+
+```bash
+sudo python3 scripts/operations.py rollback BACKUP_ID
+```
+
+اگر lock قبلاً به candidate ارتقا یافته باشد، rollback موفق پنل را به image قبلی برمی‌گرداند و سپس lock مربوط به 3x-ui را نیز به نسخهٔ قبلی بازمی‌گرداند. این مسیر فقط سرویس پنل را هدف می‌گیرد و Aether را تغییر نمی‌دهد.
+
 بعد از اینکه **تمام نمونه‌های Aether** به candidate ارتقا یافتند و جداگانه آزمایش شدند، نسخه را در lock فعال ثبت کن:
 
 ```bash

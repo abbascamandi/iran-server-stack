@@ -182,10 +182,64 @@ def verify_aether_instances_deployed(candidate_image: str) -> None:
             raise ReleaseError(f"{service} TCP listener 127.0.0.1:{port} is not reachable") from exc
 
 
+def verify_xui_deployed(candidate_image: str) -> None:
+    """Require the host-network panel from this checkout to run and pass read-only health."""
+    try:
+        result = subprocess.run(
+            ["docker", "inspect", "x-ui-panel"],
+            capture_output=True, text=True, check=False, timeout=20
+        )
+    except FileNotFoundError as exc:
+        raise ReleaseError("Docker CLI is required to verify the deployed 3x-ui panel") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ReleaseError("Timed out inspecting x-ui-panel") from exc
+    if result.returncode != 0:
+        raise ReleaseError("x-ui-panel is missing; deploy the candidate before promoting its lock")
+    try:
+        container = json.loads(result.stdout)[0]
+    except (json.JSONDecodeError, IndexError, TypeError) as exc:
+        raise ReleaseError("Invalid Docker inspect result for x-ui-panel") from exc
+    labels = (container.get("Config") or {}).get("Labels") or {}
+    if labels.get("com.docker.compose.project") != "iran-server-stack" or labels.get("com.docker.compose.service") != "x-ui":
+        raise ReleaseError("x-ui-panel is not owned by this iran-server-stack Compose project")
+    if (container.get("Config") or {}).get("Image") != candidate_image:
+        raise ReleaseError("x-ui-panel is not running the candidate image")
+    if not (container.get("State") or {}).get("Running"):
+        raise ReleaseError("x-ui-panel is not running")
+    if (container.get("HostConfig") or {}).get("NetworkMode") != "host":
+        raise ReleaseError("x-ui-panel is not using the expected host network")
+    expected_mounts = {
+        (os.path.realpath(ROOT / "runtime" / "3xui"), "/etc/x-ui"),
+        (os.path.realpath(ROOT / "runtime" / "acme"), "/root/.acme.sh"),
+        (os.path.realpath(ROOT / "runtime" / "certs"), "/root/cert"),
+    }
+    actual_mounts = {
+        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+        for mount in (container.get("Mounts") or []) if mount.get("Source")
+    }
+    if not expected_mounts.issubset(actual_mounts):
+        raise ReleaseError("x-ui-panel runtime mounts do not match this checkout")
+    unexpected_binds = {
+        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+        for mount in (container.get("Mounts") or []) if mount.get("Type") == "bind"
+    } - expected_mounts
+    if unexpected_binds:
+        raise ReleaseError("x-ui-panel has unexpected host bind mounts")
+    try:
+        health = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "operations.py"), "health", "x-ui"],
+            cwd=ROOT, capture_output=True, text=True, check=False, timeout=90
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReleaseError(f"Could not run the read-only 3x-ui health check: {exc}") from exc
+    if health.returncode != 0:
+        detail = (health.stdout or health.stderr or "health check failed").strip()
+        raise ReleaseError(f"x-ui-panel did not pass its read-only health check: {detail[-500:]}")
+
 def promote_candidate(component: str) -> None:
     """Promote one reviewed candidate into the active lockfile; never deploy."""
-    if component != "aether":
-        raise ReleaseError("Only Aether can be promoted by this stage; 3x-ui upgrades remain gated")
+    if component not in {"aether", "x-ui"}:
+        raise ReleaseError(f"Unsupported component for promotion: {component}")
     candidate = read_json(CANDIDATE_FILE)
     current = read_json(LOCK_FILE)
     candidate_item = (candidate.get("components") or {}).get(component)
@@ -216,7 +270,10 @@ def promote_candidate(component: str) -> None:
         print(f"{component} is already at {version}; lockfile unchanged")
         return
 
-    verify_aether_instances_deployed(expected_image)
+    if component == "aether":
+        verify_aether_instances_deployed(expected_image)
+    else:
+        verify_xui_deployed(expected_image)
     phrase = f"PROMOTE {component}"
     try:
         entered = input(f"This changes versions.lock.json only; it does not deploy. Type exactly '{phrase}': ").strip()
@@ -251,7 +308,7 @@ def promote_candidate(component: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check upstream stable releases and stage digest-pinned image locks")
     parser.add_argument("command", choices=("check", "stage", "promote"))
-    parser.add_argument("component", nargs="?", choices=("aether",))
+    parser.add_argument("component", nargs="?", choices=("aether", "x-ui"))
     args = parser.parse_args()
     try:
         if args.command == "promote":

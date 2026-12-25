@@ -1012,6 +1012,13 @@ class OperationsTests(unittest.TestCase):
             "image": previous_image,
             "updated_image": updated_image,
             "update_result": "updated",
+            "previous_lock": {
+                "repository": "ghcr.io/cluvexstudio/aether",
+                "version": "v1.0.0",
+                "digest": "sha256:" + "1" * 64,
+                "image": previous_image,
+                "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+            },
         }
         container = {"Config": {"Image": updated_image}, "State": {"Running": True}}
         env_file = Path("/tmp/.env")
@@ -1027,7 +1034,7 @@ class OperationsTests(unittest.TestCase):
              patch.object(operations, "create_snapshot", return_value={"backup_id": "safety-id"}) as snapshot, \
              patch.object(operations, "restore_snapshot") as restore, \
              patch.object(operations, "_start_with_image") as start, \
-             patch.object(operations, "_verify_started_aether"), \
+             patch.object(operations, "_verify_started_service"), \
              patch.object(operations, "write_metadata") as write:
             result = operations.cmd_rollback(SimpleNamespace(backup_id=metadata["backup_id"], yes=True))
         self.assertEqual(result, 0)
@@ -1428,6 +1435,158 @@ class PanelHealthTests(unittest.TestCase):
                 with self.assertRaisesRegex(operations.OperationsError, "Insufficient disk space for restore"):
                     operations.restore_snapshot(backup_id)
             self.assertEqual(existing.read_text(encoding="utf-8"), "keep-me")
+
+
+    def test_panel_container_scope_requires_host_network(self):
+        roots = operations.required_mount_mapping("x-ui")
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "x-ui",
+                }
+            },
+            "Mounts": [
+                {"Type": "bind", "Source": str(source), "Destination": destination}
+                for source, destination in roots.items()
+            ],
+            "HostConfig": {"NetworkMode": "bridge"},
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("x-ui", container)
+
+    def test_update_xui_uses_snapshot_candidate_and_panel_health(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
+        with patch.object(operations.stack, "render"), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "_verify_started_xui") as health, \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
+             patch.object(operations, "run_compose") as compose, \
+             patch.object(operations, "create_snapshot", return_value=backup) as snapshot, \
+             patch.object(operations, "write_metadata") as metadata, \
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            result = operations.cmd_update_xui(SimpleNamespace(yes=True))
+        self.assertEqual(result, 0)
+        snapshot.assert_called_once_with("x-ui", previous["image"], "pre-update")
+        self.assertEqual(health.call_count, 2)
+        self.assertEqual(compose.call_count, 3)
+        self.assertEqual(compose.call_args_list[0].args[1][:2], ["pull", "x-ui"])
+        self.assertEqual(compose.call_args_list[1].args[1][:2], ["stop", "x-ui"])
+        self.assertEqual(compose.call_args_list[2].args[1][-1], "x-ui")
+        self.assertEqual(metadata.call_args.args[1]["updated_version"], "v3.13.0")
+
+    def test_update_xui_health_failure_invokes_automatic_rollback(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
+        with patch.object(operations.stack, "render"), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "create_snapshot", return_value=backup), \
+             patch.object(operations, "write_metadata") as metadata, \
+             patch.object(operations, "_auto_rollback", return_value="20261225T120100Z-x-ui-5678abcd") as rollback, \
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            with self.assertRaises(operations.OperationsError):
+                operations.cmd_update_xui(SimpleNamespace(yes=True))
+        rollback.assert_called_once_with(
+            "x-ui", backup["backup_id"], previous["image"], Path("/tmp/private.env")
+        )
+        self.assertEqual(metadata.call_args.args[1]["update_result"], "auto-rolled-back")
+
+    def test_update_xui_keeps_manual_rollback_metadata_when_auto_recovery_fails(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
+        with patch.object(operations.stack, "render"), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "create_snapshot", return_value=backup), \
+             patch.object(operations, "write_metadata") as metadata, \
+             patch.object(operations, "_auto_rollback", side_effect=operations.OperationsError("rollback failed")), \
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            with self.assertRaises(operations.OperationsError):
+                operations.cmd_update_xui(SimpleNamespace(yes=True))
+        self.assertEqual(metadata.call_args.args[1]["update_result"], "updated")
+        self.assertEqual(metadata.call_args.args[1]["updated_image"], candidate)
+
+
+    def test_rollback_xui_restores_previous_lock_after_promoted_release(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        updated = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        metadata = {
+            "service": "x-ui", "reason": "pre-update", "update_result": "updated",
+            "image": previous["image"], "updated_image": updated,
+            "previous_lock": previous,
+        }
+        container = {"Config": {"Image": updated}, "State": {"Running": True}}
+        safety = {"backup_id": "20261225T120100Z-x-ui-5678abcd"}
+        with patch.object(operations, "load_backup", return_value=(metadata, Path("/tmp/backup.json"), Path("/tmp/backup.tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": {"image": updated}}}), \
+             patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", return_value=safety), \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_service") as verify, \
+             patch.object(operations, "_write_lock_component") as write_lock, \
+             patch.object(operations, "write_metadata") as write_metadata:
+            result = operations.cmd_rollback(SimpleNamespace(backup_id="20261225T120000Z-x-ui-1234abcd", yes=True))
+        self.assertEqual(result, 0)
+        restore.assert_called_once_with("20261225T120000Z-x-ui-1234abcd")
+        start.assert_called_once_with("x-ui", previous["image"], Path("/tmp/private.env"))
+        verify.assert_called_once_with("x-ui")
+        write_lock.assert_called_once_with("x-ui", previous)
+        self.assertEqual(metadata["update_result"], "rolled-back")
+        write_metadata.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -160,7 +160,7 @@ def main() -> int:
 
             operations.RUNTIME_DIR = runtime_root
             inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
-            operations.validate_container_scope("x-ui", inspected)
+            operations.validate_container_scope("x-ui", inspected, require_host_network=False)
             health_status, health_detail = operations.panel_application_health(
                 PANEL_CONTAINER_PORT,
                 SUB_CONTAINER_PORT,
