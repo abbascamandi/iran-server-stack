@@ -2422,7 +2422,7 @@ class PanelHealthTests(unittest.TestCase):
             data.mkdir(parents=True)
             env_dir.mkdir(parents=True)
             (data / "identity.dat").write_text("synthetic-state", encoding="utf-8")
-            (env_dir / "h2.env").write_text("SYNTHETIC=1\\n", encoding="utf-8")
+            (env_dir / "h2.env").write_text("SYNTHETIC=1\n", encoding="utf-8")
             backups = root / "backups"
 
             with (
