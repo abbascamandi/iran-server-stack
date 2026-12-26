@@ -1853,6 +1853,27 @@ class PanelHealthTests(unittest.TestCase):
                         id INTEGER PRIMARY KEY, client_email TEXT, ips TEXT
                     )
                 """)
+                connection.execute("""
+                    CREATE TABLE clients (
+                        id INTEGER PRIMARY KEY, email TEXT, uuid TEXT, password TEXT,
+                        security TEXT, updated_at INTEGER, replica_owner_guid TEXT,
+                        replica_provenance TEXT
+                    )
+                """)
+                connection.execute(
+                    "INSERT INTO clients VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (1, "managed@example.invalid", "client-uuid", "client-password",
+                     "none", 100, "", ""),
+                )
+                connection.execute("""
+                    CREATE TABLE client_inbounds (
+                        id INTEGER PRIMARY KEY, client_id INTEGER, inbound_id INTEGER,
+                        inbound_incarnation TEXT
+                    )
+                """)
+                connection.execute(
+                    "INSERT INTO client_inbounds VALUES (1, 1, 1, '')"
+                )
                 connection.execute(
                     "INSERT INTO inbound_client_ips VALUES (?, ?, ?)",
                     (1, "client@example.invalid", json.dumps(["203.0.113.8"])),
@@ -1873,12 +1894,23 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(baseline["inbound_client_peer_count"], 1)
             self.assertEqual(baseline["client_traffic_count"], 1)
             self.assertEqual(baseline["panel_user_count"], 1)
+            self.assertEqual(baseline["client_record_count"], 1)
+            self.assertEqual(baseline["client_inbound_link_count"], 1)
             self.assertEqual(baseline["client_ip_record_count"], 1)
             self.assertNotIn("admin-user", json.dumps(baseline))
+            self.assertNotIn("managed@example.invalid", json.dumps(baseline))
+            self.assertNotIn("client-uuid", json.dumps(baseline))
+            self.assertNotIn("client-password", json.dumps(baseline))
             self.assertNotIn("hashed-password-not-plaintext", json.dumps(baseline))
             self.assertNotIn("203.0.113.8", json.dumps(baseline))
             self.assertNotIn("secret-client-id", json.dumps(baseline))
             self.assertNotIn("client@example.invalid", json.dumps(baseline))
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE client_traffics SET up=999, down=888")
+                connection.execute("UPDATE clients SET security='auto', replica_owner_guid='new-owner'")
+                connection.execute("UPDATE client_inbounds SET inbound_incarnation='new-incarnation'")
+            after_upgrade_migrations = operations.xui_data_preservation_manifest(database)
+            self.assertEqual(after_upgrade_migrations, baseline)
             with sqlite3.connect(database) as connection:
                 connection.execute("UPDATE client_traffics SET up=999, down=888")
             after_usage_only = operations.xui_data_preservation_manifest(database)
@@ -1971,6 +2003,83 @@ class PanelHealthTests(unittest.TestCase):
         with patch.object(operations, "EXISTING_AETHER_XRAY", False):
             self.assertFalse(operations.valid_panel_base_path("short-path"))
             self.assertTrue(operations.valid_panel_base_path("a" * 40))
+
+
+    def test_v313_stream_migration_normalization_preserves_original_inbound_fingerprint(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Path(temp_dir) / "x-ui.db"
+            old_stream = {
+                "network": "xhttp",
+                "finalmask": {"quicParams": {"congestion": "brutal"}},
+                "xhttpSettings": {"scMaxEachPostBytes": "0-2048"},
+            }
+            migrated_stream = {
+                "network": "xhttp",
+                "finalmask": {"quicParams": {"congestion": "bbr"}},
+                "xhttpSettings": {"scMaxEachPostBytes": "1-2048"},
+            }
+            with sqlite3.connect(database) as connection:
+                connection.execute("""
+                    CREATE TABLE inbounds (
+                        id INTEGER PRIMARY KEY, remark TEXT, enable INTEGER, port INTEGER,
+                        protocol TEXT, settings TEXT, stream_settings TEXT
+                    )
+                """)
+                connection.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
+                connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password TEXT)")
+                connection.execute("INSERT INTO users VALUES (1, 'admin', 'credential-hash')")
+                connection.execute(
+                    "INSERT INTO inbounds VALUES (1, 'legacy-xhttp', 1, 443, 'vless', ?, ?)",
+                    (json.dumps({"clients": []}), json.dumps(old_stream)),
+                )
+            before = operations.xui_data_preservation_manifest(database)
+            with sqlite3.connect(database) as connection:
+                connection.execute(
+                    "UPDATE inbounds SET stream_settings=? WHERE id=1",
+                    (json.dumps(migrated_stream),),
+                )
+            after = operations.xui_data_preservation_manifest(database)
+            self.assertEqual(after, before)
+
+    def test_v313_client_normalizations_do_not_hide_client_identity_changes(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Path(temp_dir) / "x-ui.db"
+            with sqlite3.connect(database) as connection:
+                connection.execute("""
+                    CREATE TABLE inbounds (
+                        id INTEGER PRIMARY KEY, remark TEXT, enable INTEGER, port INTEGER,
+                        protocol TEXT, settings TEXT
+                    )
+                """)
+                connection.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
+                connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password TEXT)")
+                connection.execute("INSERT INTO users VALUES (1, 'admin', 'credential-hash')")
+                connection.execute("""
+                    CREATE TABLE clients (
+                        id INTEGER PRIMARY KEY, email TEXT, uuid TEXT, password TEXT,
+                        security TEXT, updated_at INTEGER
+                    )
+                """)
+                connection.execute(
+                    "INSERT INTO clients VALUES (1, 'a@example.invalid', 'stable-uuid', 'secret-pass', 'none', 10)"
+                )
+                connection.execute(
+                    "INSERT INTO inbounds VALUES (1, 'legacy-socks', 1, 1080, 'socks', ?)",
+                    (json.dumps({"clients": None}),),
+                )
+            before = operations.xui_data_preservation_manifest(database)
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE clients SET security='auto' WHERE id=1")
+                connection.execute("UPDATE inbounds SET protocol='mixed', settings=? WHERE id=1",
+                                   (json.dumps({"clients": []}),))
+            migrated = operations.xui_data_preservation_manifest(database)
+            self.assertEqual(migrated, before)
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE clients SET uuid='lost-uuid' WHERE id=1")
+            changed = operations.xui_data_preservation_manifest(database)
+            self.assertNotEqual(changed, before)
 
 if __name__ == "__main__":
     unittest.main()

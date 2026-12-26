@@ -296,7 +296,7 @@ Rollback دستی، image و snapshot هم‌نسخهٔ پیش از ارتقا �
 sudo python3 scripts/operations.py rollback BACKUP_ID --existing-aether-xray
 ```
 
-در حالت legacy، ابزار پیش از توقف پنل fingerprint محرمانه‌زدایی‌شده‌ای از inboundها، clients/peers، رکوردهای client traffic، حساب ورود مدیر پنل، محدودیت‌های IP (در صورت وجود) و تنظیمات پایدار پنل می‌گیرد. پس از راه‌اندازی نسخهٔ جدید، SQLite، سلامت پردازش Xray و همان fingerprint بررسی می‌شوند؛ اختلاف باعث rollback خودکار می‌شود. فقط hash و شمارنده ذخیره می‌شوند؛ اطلاعات خام کاربران و اعتبارنامه‌ها ذخیره یا چاپ نمی‌شوند. موارد Xray که طبق release note عمداً مهاجرت می‌کنند و sessionهای موقت از fingerprint کنار گذاشته شده‌اند.
+در حالت legacy، ابزار پیش از توقف پنل fingerprint محرمانه‌زدایی‌شده‌ای از inboundها، clients/peers، جدول clientهای مستقل و پیوند آن‌ها به inboundها، رکوردهای client traffic، حساب ورود مدیر پنل، محدودیت‌های IP (در صورت وجود) و تنظیمات پایدار پنل می‌گیرد. پس از راه‌اندازی نسخهٔ جدید، SQLite، سلامت پردازش Xray و همان fingerprint بررسی می‌شوند؛ اختلاف باعث rollback خودکار می‌شود. فقط hash و شمارنده ذخیره می‌شوند؛ اطلاعات خام کاربران و اعتبارنامه‌ها ذخیره یا چاپ نمی‌شوند. مقایسه، مهاجرت‌های مستند v3.13.0 را به‌شکل canonical در نظر می‌گیرد: اصلاح مقادیر refused در stream، SOCKS به Mixed، اصلاحات legacy در شناسهٔ اشتراک/Telegram و cipher/securityهای حذف‌شده. ستون‌های schema جدید و session/usage counterهای موقتی هم از مقایسه کنار گذاشته شده‌اند؛ سایر هویت‌ها و تنظیمات پایدار باید دقیقاً حفظ شوند.
 
 پس از بررسی inboundها، حساب‌ها، اشتراک‌ها، GeoData و عملکرد واقعی، lock نسخه را جداگانه promote کن:
 

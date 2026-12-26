@@ -699,6 +699,7 @@ def xui_data_preservation_manifest(db_path: Path) -> dict[str, Any]:
         "up", "down", "last_online", "last_online_time", "updated_at",
         "updated_at_unix", "created_at", "last_seen",
         "last_traffic_reset_time", "lasttrafficresettime", "login_epoch",
+        "replica_owner_guid", "replica_provenance", "inbound_incarnation",
     }
     json_columns = {"settings", "stream_settings", "sniffing"}
 
@@ -713,6 +714,119 @@ def xui_data_preservation_manifest(db_path: Path) -> dict[str, Any]:
         if isinstance(value, bytes):
             return {"__bytes_hex__": value.hex()}
         return value
+
+    def replace_brutal(parent: Any, key: str) -> bool:
+        if not isinstance(parent, dict):
+            return False
+        params = parent.get(key)
+        if not isinstance(params, dict) or str(params.get("congestion", "")).lower() != "brutal":
+            return False
+        params["congestion"] = "bbr"
+        return True
+
+    def parse_int_range(value: Any) -> tuple[int, int] | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value, value
+        if isinstance(value, float) and value.is_integer():
+            value = str(int(value))
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        if re.fullmatch(r"-?\d+", text):
+            number = int(text)
+            return number, number
+        match = re.fullmatch(r"(-?\d+)-(-?\d+)", text)
+        if not match:
+            return None
+        first, second = int(match.group(1)), int(match.group(2))
+        return min(first, second), max(first, second)
+
+    def normalize_refused_stream_values(stream: Any) -> Any:
+        """Mirror the exact v3.13.0 streamcompat migration so its safe rewrites do not look like data loss."""
+        if not isinstance(stream, dict):
+            return stream
+        finalmask = stream.get("finalmask")
+        if isinstance(finalmask, dict):
+            masks = finalmask.get("udp")
+            if isinstance(masks, list):
+                for mask in masks:
+                    if not isinstance(mask, dict) or str(mask.get("type", "")).lower() != "xdns":
+                        continue
+                    settings = mask.get("settings")
+                    resolvers = settings.get("resolvers") if isinstance(settings, dict) else None
+                    if isinstance(resolvers, list):
+                        for resolver in resolvers:
+                            replace_brutal(resolver, "quicConfig")
+            network = str(stream.get("method") or stream.get("network") or "").lower()
+            if network in {"xhttp", "splithttp"}:
+                replace_brutal(finalmask, "quicParams")
+
+        def normalize_xhttp(settings: Any) -> bool:
+            if not isinstance(settings, dict):
+                return False
+            did_change = False
+            parsed = parse_int_range(settings.get("scMaxEachPostBytes"))
+            if parsed is not None:
+                start, end = parsed
+                if start <= 0 and not (start == 0 and end == 0):
+                    if end <= 0:
+                        settings.pop("scMaxEachPostBytes", None)
+                    else:
+                        settings["scMaxEachPostBytes"] = f"1-{end}"
+                    did_change = True
+            download = settings.get("downloadSettings")
+            if isinstance(download, dict):
+                nested = normalize_refused_stream_values(download)
+                if nested != download:
+                    settings["downloadSettings"] = nested
+                    did_change = True
+            return did_change
+
+        for key in ("xhttpSettings", "splithttpSettings"):
+            xhttp = stream.get(key)
+            if not isinstance(xhttp, dict):
+                continue
+            extra = xhttp.get("extra")
+            normalize_xhttp(xhttp)
+            normalize_xhttp(extra)
+        return stream
+
+    def normalize_client_settings(value: Any, protocol: str) -> Any:
+        if not isinstance(value, dict):
+            raise OperationsError("An inbound settings field is not a JSON object")
+        settings = value
+        if settings.get("clients") is None:
+            settings["clients"] = []
+        clients = settings.get("clients", [])
+        if not isinstance(clients, list):
+            raise OperationsError("An inbound client collection has an unexpected format")
+        for client in clients:
+            if not isinstance(client, dict):
+                continue
+            tg_id = client.get("tgId")
+            if isinstance(tg_id, bool):
+                client["tgId"] = 0
+            elif isinstance(tg_id, float) and tg_id.is_integer():
+                client["tgId"] = int(tg_id)
+            elif tg_id is not None and not isinstance(tg_id, int):
+                try:
+                    client["tgId"] = int(str(tg_id).replace(" ", "").strip())
+                except (TypeError, ValueError):
+                    client["tgId"] = 0
+            if not str(client.get("subId") or "").strip():
+                client["subId"] = "__3xui_auto_generated_subid__"
+            if protocol == "vmess" and str(client.get("security") or "").lower() in {"none", "zero"}:
+                client["security"] = "auto"
+        if protocol == "shadowsocks":
+            # v3.13 carries forward upstream legacy cipher rewrites. Cipher
+            # method fields are normalized separately from client identity/secrets.
+            settings.pop("method", None)
+            for client in clients:
+                if isinstance(client, dict):
+                    client.pop("method", None)
+        return settings
 
     try:
         with sqlite3.connect(uri, uri=True, timeout=5) as connection:
@@ -770,10 +884,16 @@ def xui_data_preservation_manifest(db_path: Path) -> dict[str, Any]:
                     name: normalize(value, name)
                     for name, value in zip(stable_columns, row)
                 }
-                settings = record.get("settings")
-                if not isinstance(settings, dict):
-                    raise OperationsError("An inbound settings field is not a JSON object")
+                protocol = str(record.get("protocol") or "").lower()
+                if protocol == "socks":
+                    record["protocol"] = "mixed"
+                    protocol = "mixed"
+                settings = normalize_client_settings(record.get("settings"), protocol)
+                record["settings"] = settings
                 stream_settings = record.get("stream_settings")
+                if isinstance(stream_settings, dict):
+                    stream_settings = normalize_refused_stream_values(stream_settings)
+                    record["stream_settings"] = stream_settings
                 if contains_transport(stream_settings, "xdrive") or contains_transport(settings, "xdrive"):
                     xdrive_inbound_count += 1
                 if contains_xmc_mask(stream_settings) or contains_xmc_mask(settings):
@@ -877,6 +997,14 @@ def xui_data_preservation_manifest(db_path: Path) -> dict[str, Any]:
             # Only hashes are retained; raw usernames, password hashes, emails, and IPs
             # never appear in backup metadata or command output.
             user_rows = stable_table_rows("users")
+            client_rows = stable_table_rows("clients") if "clients" in tables else []
+            for client in client_rows:
+                if str(client.get("security") or "").lower() in {"none", "zero"}:
+                    client["security"] = "auto"
+            client_inbound_rows = (
+                stable_table_rows("client_inbounds")
+                if "client_inbounds" in tables else []
+            )
             client_ip_table = "inbound_client_ips" if "inbound_client_ips" in tables else None
             client_ip_rows = stable_table_rows(client_ip_table) if client_ip_table else []
     except OperationsError:
@@ -904,6 +1032,10 @@ def xui_data_preservation_manifest(db_path: Path) -> dict[str, Any]:
         "panel_settings_sha256": fingerprint(normalized_settings),
         "panel_user_count": len(user_rows),
         "panel_users_sha256": fingerprint(user_rows),
+        "client_record_count": len(client_rows),
+        "client_records_sha256": fingerprint(client_rows),
+        "client_inbound_link_count": len(client_inbound_rows),
+        "client_inbound_links_sha256": fingerprint(client_inbound_rows),
         "client_ip_table": client_ip_table,
         "client_ip_record_count": len(client_ip_rows),
         "client_ip_sha256": fingerprint(client_ip_rows),
