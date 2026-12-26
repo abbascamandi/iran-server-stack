@@ -1,13 +1,13 @@
 # جهت فعلی توسعه — iran-server-stack
 
-**وضعیت main:** PR #15 تا #23 ادغام شده‌اند. آخرین merge: `20545517570932dbdceb44c8c382a637c775f2d0`.
+**وضعیت main:** PR #24 ادغام شده؛ commit: `f05215ec5480f000a27fdef274744b8e0d021d76`.
 
-**هدف نزدیک (PR #24):** تست end-to-end ارتقای lock پنل 3x-ui با `releases.py promote x-ui`. نصب full-stack در CI یک پنل واقعی و سالم با Compose مالک‌شده می‌سازد؛ تست باید candidate مستقرنشده را رد کند و سپس candidate سالم را فقط در lock ارتقا دهد.
+**هدف این مرحله:** پوشش یکپارچهٔ چرخهٔ ارتقای پنل 3x-ui و rollback پس از promotion در CI.
 
-**تغییر این مرحله:** فقط توسعهٔ تست موجود `scripts/test_full_stack_installer_e2e.py` و همین یادداشت کوتاه. کد عملیاتی `scripts/releases.py` و `scripts/operations.py` تغییر نمی‌کنند.
+**تغییرات:** فقط تست `scripts/test_full_stack_installer_e2e.py` و این یادداشت. تست در checkout موقت، پنل v3.12.0 را نصب می‌کند، با CLI واقعی به v3.13.0 ارتقا می‌دهد، lock را promote می‌کند و rollback واقعی را اجرا می‌کند.
 
-**معیار پذیرش:** verifier واقعی باید ownership، host networking، mountها و health پنل را بررسی کند؛ candidate اشتباه نباید lock را تغییر دهد؛ promotion موفق فقط lock مربوط به x-ui را تغییر دهد و کانتینر، lock Aether و فایل candidate را دست‌نخورده بگذارد. تمام اجرا در checkout موقت GitHub Actions است.
+**معیار پذیرش:** حفظ دادهٔ SQLite/ACME/cert هنگام update؛ بازگشت image و داده و lock قبلی پس از rollback؛ عدم تغییر lock در promotion ردشده؛ نگهداری safety snapshot و backup قابل‌اعتبارسنجی. همهٔ عملیات باید از مسیر Compose همان checkout انجام شوند.
 
-**محدودیت ایمنی:** سرور عملیاتی، کاربران، runtime، backup، گواهی و secret واقعی مطلقاً لمس نشوند. PR بدون تأیید صریح merge نشود.
+**ایمنی:** فقط داده و پورت مصنوعی در GitHub Actions؛ هیچ سرور عملیاتی، کاربر، secret یا runtime واقعی لمس نشود. کد عملیاتی و workflow تغییر نکنند.
 
-**گام بعد:** مرور diff، اجرای CI روی Push و Pull Request؛ در صورت شکست، فقط علت واقعی اصلاح شود.
+**گام بعد:** بررسی تست و اجرای کامل CI روی Push و Pull Request؛ فقط پس از سبزشدن کامل، PR برای بازبینی ارائه شود. Merge نیازمند تأیید صریح است.
