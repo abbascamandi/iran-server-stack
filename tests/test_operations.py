@@ -2466,6 +2466,30 @@ class PanelHealthTests(unittest.TestCase):
             self.assertTrue(flags & getattr(os, "O_NONBLOCK", 0))
 
 
+    def test_sha256_file_rejects_symlink_without_reading_target(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "target.bin"
+            link = root / "archive.tar.gz"
+            target.write_bytes(b"synthetic archive")
+            link.symlink_to(target)
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "File to checksum must be a regular, non-symlink file",
+            ):
+                operations.sha256_file(link)
+
+    def test_sha256_file_rejects_fifo_without_blocking(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fifo = Path(temp_dir) / "archive.tar.gz"
+            os.mkfifo(fifo)
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "File to checksum must be a regular file",
+            ):
+                operations.sha256_file(fifo)
+
+
     def test_load_backup_reports_missing_metadata_as_not_found(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             backup_dir = Path(temp_dir) / "backups"

@@ -618,11 +618,25 @@ def _relative_roots(service: str) -> list[str]:
 
 
 def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    """Hash a regular file without following symlinks or blocking on special files."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        file_fd = os.open(path, flags)
+    except OSError as exc:
+        raise OperationsError("File to checksum must be a regular, non-symlink file") from exc
+
+    try:
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            raise OperationsError("File to checksum must be a regular file")
+        with os.fdopen(file_fd, "rb") as handle:
+            file_fd = -1
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+            return digest.hexdigest()
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
 
 
 
