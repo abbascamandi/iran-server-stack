@@ -813,17 +813,21 @@ class OperationsTests(unittest.TestCase):
                 return io.BytesIO(b"bad")
 
         output = io.StringIO()
-        with (
-            patch.object(
-                operations,
-                "_backup_inventory",
-                return_value=[(backup_id, metadata, None)],
-            ),
-            patch.object(operations, "BACKUP_DIR", Path("/tmp/synthetic-backups")),
-            patch.object(operations.tarfile, "open", return_value=FakeArchive()),
-            redirect_stdout(output),
-        ):
-            result = operations.cmd_backup_verify(SimpleNamespace(backup_id=backup_id))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir)
+            archive_path = backup_dir / metadata["archive"]
+            archive_path.write_bytes(b"synthetic archive placeholder")
+            with (
+                patch.object(
+                    operations,
+                    "_backup_inventory",
+                    return_value=[(backup_id, metadata, None)],
+                ),
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(operations.tarfile, "open", return_value=FakeArchive()),
+                redirect_stdout(output),
+            ):
+                result = operations.cmd_backup_verify(SimpleNamespace(backup_id=backup_id))
 
         self.assertEqual(result, 1)
         self.assertIn("INVALID archive", output.getvalue())
