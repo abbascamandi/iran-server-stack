@@ -466,7 +466,10 @@ def write_archived_sqlite_database(archive: tarfile.TarFile, member: str, destin
         raise RuntimeError(f"Backup archive omitted {member}")
     destination.write_bytes(database_file.read())
     for suffix in ("-wal", "-journal"):
-        sidecar = archive.extractfile(member + suffix)
+        try:
+            sidecar = archive.extractfile(member + suffix)
+        except KeyError:
+            continue
         if sidecar is not None:
             destination.with_name(destination.name + suffix).write_bytes(sidecar.read())
 
