@@ -1446,9 +1446,28 @@ def cmd_backup(args: argparse.Namespace) -> int:
             raise
     try:
         metadata = create_snapshot(service, image, "manual-backup")
-    finally:
+    except Exception as snapshot_error:
         if was_running:
+            try:
+                run_compose(service, ["start", service], env_file)
+            except Exception as restart_error:
+                raise OperationsError(
+                    f"Backup snapshot failed for {service}: {snapshot_error}. "
+                    f"Restart also failed: {restart_error}. "
+                    "Inspect the service state before further operations."
+                ) from snapshot_error
+        raise
+
+    if was_running:
+        try:
             run_compose(service, ["start", service], env_file)
+        except Exception as restart_error:
+            raise OperationsError(
+                f"Backup {metadata['backup_id']} was created and retained, but "
+                f"{service} failed to restart: {restart_error}. "
+                "Inspect the service state before further operations."
+            ) from restart_error
+
     print(f"Backup created: {metadata['backup_id']}")
     print(f"Archive: backups/{metadata['archive']} (mode 0600)")
     return 0
