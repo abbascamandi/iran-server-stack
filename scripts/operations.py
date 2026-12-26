@@ -852,6 +852,7 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
     if args.keep < 1:
         raise OperationsError("--keep must be at least 1")
     by_service: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    unsafe_backup_ids: list[str] = []
     for backup_id, metadata, _ in _backup_inventory():
         # Invalid files and every operational safety/update snapshot are protected.
         if metadata is None or metadata.get("reason") != "manual-backup":
@@ -861,7 +862,8 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
             continue
         archive_path = BACKUP_DIR / metadata["archive"]
         if archive_path.is_symlink():
-            raise OperationsError(f"Refusing to prune symlinked backup: {backup_id}")
+            unsafe_backup_ids.append(backup_id)
+            continue
         try:
             validate_snapshot_archive(archive_path, service)
         except (OperationsError, OSError, tarfile.TarError, EOFError) as exc:
@@ -882,6 +884,10 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
         print("No files were changed. Re-run with --apply to delete these archives and metadata.")
         return 0
     confirm("PRUNE MANUAL BACKUPS", args.yes)
+    for backup_id in unsafe_backup_ids:
+        archive_path = BACKUP_DIR / f"{backup_id}.tar.gz"
+        if archive_path.is_symlink():
+            raise OperationsError(f"Refusing to prune symlinked backup: {backup_id}")
     deletion_targets: list[tuple[str, Path, Path]] = []
     for backup_id in candidates:
         metadata_path = BACKUP_DIR / f"{backup_id}.json"
