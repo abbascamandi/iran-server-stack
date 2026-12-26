@@ -728,7 +728,7 @@ def cmd_backup_list(args: argparse.Namespace) -> int:
 
 
 def validate_snapshot_archive(
-    archive_path: Path,
+    archive_path: Path | None,
     service: str,
     *,
     archive_file: Any | None = None,
@@ -744,6 +744,8 @@ def validate_snapshot_archive(
     member_types: dict[str, str] = {}
 
     try:
+        if archive_file is None and archive_path is None:
+            raise OperationsError("Backup archive path is required")
         archive_context = (
             _open_regular_file(archive_path, description="Backup archive")
             if archive_file is None
@@ -1172,7 +1174,7 @@ def _restore_snapshot_from_archive(
     expected_roots = set(_relative_roots(service))
     # Validate and later extract through the same already-open file descriptor.
     members = validate_snapshot_archive(
-        Path("backup-archive-descriptor"),
+        None,
         service,
         archive_file=archive_file,
     )
