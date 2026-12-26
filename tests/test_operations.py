@@ -1800,7 +1800,7 @@ class PanelHealthTests(unittest.TestCase):
             result = operations.cmd_update_xui(SimpleNamespace(yes=True))
         self.assertEqual(result, 0)
         verify_compose.assert_called_once()
-        read_port.assert_called_once()
+        self.assertEqual(read_port.call_count, 2)
         render.assert_not_called()
         self.assertEqual(health.call_count, 2)
         self.assertEqual(compose.call_count, 3)

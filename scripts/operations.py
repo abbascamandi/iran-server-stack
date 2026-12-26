@@ -2365,6 +2365,9 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
                 preservation_baseline = xui_data_preservation_manifest(
                     RUNTIME_DIR / "3xui" / "x-ui.db"
                 )
+                # The stopped database is the definitive baseline, including any
+                # settings changed while the candidate image was being downloaded.
+                EXPECTED_XUI_SUBSCRIPTION_PORT = existing_xui_subscription_port()
                 if new_version == "v3.13.0":
                     stopped_xdrive = int(preservation_baseline.get("xdrive_inbound_count", 0))
                     stopped_xmc = int(preservation_baseline.get("xmc_mask_inbound_count", 0))
