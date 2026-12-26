@@ -742,25 +742,27 @@ def validate_snapshot_archive(
     member_types: dict[str, str] = {}
 
     try:
-        with _open_regular_file(archive_path, description="Backup archive") as archive_file:
+        with _open_regular_file(
+            archive_path, description="Backup archive"
+        ) as archive_file:
             with tarfile.open(fileobj=archive_file, mode="r:gz") as archive:
                 members = archive.getmembers()
-    
+
                 for member in members:
                     raw_name = member.name
                     normalized_name = raw_name[:-1] if raw_name.endswith("/") else raw_name
-    
+
                     if (
                         not normalized_name
                         or normalized_name.startswith("/")
                         or "\\" in normalized_name
                     ):
                         raise OperationsError("Unsafe path found in backup archive")
-    
+
                     parts = normalized_name.split("/")
                     if any(part in {"", ".", ".."} for part in parts):
                         raise OperationsError("Unsafe path found in backup archive")
-    
+
                     normalized = PurePosixPath(normalized_name).as_posix()
                     if not any(
                         normalized == root or normalized.startswith(root + "/")
@@ -769,42 +771,42 @@ def validate_snapshot_archive(
                         raise OperationsError(
                             f"Unexpected path in backup archive: {member.name}"
                         )
-    
+
                     if normalized in seen:
                         raise OperationsError(
                             f"Duplicate path in backup archive: {member.name}"
                         )
                     seen.add(normalized)
-    
+
                     if member.issym() or member.islnk() or member.isdev():
                         raise OperationsError(
                             f"Unsupported file type in backup archive: {member.name}"
                         )
-    
+
                     if not (member.isdir() or member.isfile()):
                         raise OperationsError(
                             f"Unsupported file type in backup archive: {member.name}"
                         )
-    
+
                     if member.size < 0:
                         raise OperationsError(
                             f"Invalid file size in backup archive: {member.name}"
                         )
-    
+
                     member_types[normalized] = "dir" if member.isdir() else "file"
-    
+
                 for root in required_roots:
                     if member_types.get(root) != "dir":
                         raise OperationsError(
                             f"Required directory missing or invalid in backup: {root}"
                         )
-    
+
                 for root in expected_roots - required_roots:
                     if root in member_types and member_types[root] != "file":
                         raise OperationsError(
                             f"Optional file root has an invalid type: {root}"
                         )
-    
+
                 for path in member_types:
                     parent = PurePosixPath(path).parent
                     while parent.parts:
@@ -814,7 +816,7 @@ def validate_snapshot_archive(
                                 f"File/directory conflict in backup archive: {path}"
                             )
                         parent = parent.parent
-    
+
                 for member in members:
                     if not member.isfile():
                         continue
@@ -823,7 +825,7 @@ def validate_snapshot_archive(
                         raise OperationsError(
                             f"Could not read backup member: {member.name}"
                         )
-    
+
                     with source:
                         total = 0
                         while True:
@@ -831,12 +833,12 @@ def validate_snapshot_archive(
                             if not chunk:
                                 break
                             total += len(chunk)
-    
+
                     if total != member.size:
                         raise OperationsError(
                             f"Incomplete file in backup archive: {member.name}"
                         )
-    
+
     except OperationsError:
         raise
     except (tarfile.TarError, OSError, EOFError) as exc:
