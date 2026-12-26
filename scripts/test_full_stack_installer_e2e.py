@@ -453,6 +453,24 @@ def sqlite_connection(*args, **kwargs):
         connection.close()
 
 
+
+def write_archived_sqlite_database(archive: tarfile.TarFile, member: str, destination: Path) -> None:
+    """Inspect a SQLite backup with its WAL or rollback journal sidecar, when present."""
+    database_file = archive.extractfile(member)
+    if database_file is None:
+        raise RuntimeError(f"Backup archive omitted {member}")
+    destination.write_bytes(database_file.read())
+    for suffix in ("-wal", "-journal"):
+        sidecar = archive.extractfile(member + suffix)
+        if sidecar is not None:
+            destination.with_name(destination.name + suffix).write_bytes(sidecar.read())
+
+
+def remove_sqlite_inspection_files(database_path: Path) -> None:
+    database_path.unlink(missing_ok=True)
+    for suffix in ("-wal", "-journal", "-shm"):
+        database_path.with_name(database_path.name + suffix).unlink(missing_ok=True)
+
 def wait_for_panel_health(checkout: Path, timeout: int = 120) -> str:
     command = [
         sys.executable,
@@ -692,8 +710,9 @@ def main() -> int:
                 archived_db_bytes = archived_db.read()
 
             extracted_db_path = checkout / "ci-manual-backup-verify.db"
-            extracted_db_path.write_bytes(archived_db_bytes)
             try:
+                with tarfile.open(manual_archive_path, "r:gz") as archive:
+                    write_archived_sqlite_database(archive, database_member, extracted_db_path)
                 with sqlite_connection(
                     f"file:{extracted_db_path}?mode=ro", uri=True, timeout=5
                 ) as archived_db_connection:
@@ -702,9 +721,12 @@ def main() -> int:
                         (database_sentinel_key,),
                     ).fetchall()
                 if archived_sentinel != [(database_sentinel_original,)]:
-                    raise RuntimeError("Manual panel backup did not preserve the SQLite sentinel")
+                    raise RuntimeError(
+                        "Manual panel backup did not preserve the SQLite sentinel "
+                        f"(found {archived_sentinel!r})"
+                    )
             finally:
-                extracted_db_path.unlink(missing_ok=True)
+                remove_sqlite_inspection_files(extracted_db_path)
 
             verify_manual_backup = run(
                 [
@@ -820,8 +842,11 @@ def main() -> int:
                 safety_db_bytes = safety_db.read()
 
             safety_db_path = checkout / "ci-pre-restore-panel-verify.db"
-            safety_db_path.write_bytes(safety_db_bytes)
             try:
+                with tarfile.open(pre_restore_archive_path, "r:gz") as archive:
+                    write_archived_sqlite_database(
+                        archive, database_member, safety_db_path
+                    )
                 with sqlite_connection(
                     f"file:{safety_db_path}?mode=ro", uri=True, timeout=5
                 ) as safety_db_connection:
@@ -830,9 +855,12 @@ def main() -> int:
                         (database_sentinel_key,),
                     ).fetchall()
                 if safety_sentinel != [(database_sentinel_mutated,)]:
-                    raise RuntimeError("Pre-restore safety snapshot did not capture the mutated SQLite state")
+                    raise RuntimeError(
+                        "Pre-restore safety snapshot did not capture the mutated SQLite state "
+                        f"(found {safety_sentinel!r})"
+                    )
             finally:
-                safety_db_path.unlink(missing_ok=True)
+                remove_sqlite_inspection_files(safety_db_path)
 
             if manual_metadata_path.read_bytes() != manual_metadata_bytes:
                 raise RuntimeError("Manual panel restore unexpectedly modified the requested backup metadata")
