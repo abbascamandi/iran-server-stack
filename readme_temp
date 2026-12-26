@@ -12,18 +12,11 @@
 
 آخرین commit اصلی: `b3ee6f50ceab7e6818d6647019a8909a1d8254a6`
 
-- PR #15: تست نصب تمیز پنل؛ Merge شده.
-- PR #16: تست نصب تمیز Aether h2؛ Merge شده.
-- PR #17: تست نصب تمیز full-stack؛ Merge شده.
-- PR #18: تست واقعی ارتقا و rollback تک‌نمونه Aether؛ Merge شده.
-- PR #19: تست واقعی promotion و rollback گروهی h2 و Psiphon؛ Merge شده.
-- PR #20: تست واقعی بازیابی candidate پس از شکست rollback گروهی Aether؛ Merge شده.
-- PR #21: تست واقعی manual backup/verify/restore برای Aether h2؛ Merge شده.
-- PR #19 و #20 در هر دو رویداد Push و Pull Request با ۱۰ Job موفق شدند.
-- PR #21 در هر دو اجرای نهایی Push و Pull Request همهٔ ۱۰ Job را با موفقیت گذراند؛ در Push یک timeout گذرای HTTPS در full-stack clean install رخ داد که فقط همان Job با rerun موفق شد.
+- PR #15 تا #21 Merge شده‌اند.
+- PR #21 تست واقعی manual backup/verify/restore برای Aether h2 را اضافه کرد؛ هر ۱۰ Job در هر دو اجرای نهایی Push و Pull Request موفق شدند.
 - Merge commit PR #21: `b3ee6f50ceab7e6818d6647019a8909a1d8254a6`.
 - نسخه‌های پایه طبق lock: Aether `v2.5.0` و 3x-ui `v3.13.0`؛ imageها با digest قفل شده‌اند.
-- CI ده Job دارد: unit/manifest validation، پنل runtime، سه مسیر clean install، پنل upgrade/rollback، Aether single-instance update/rollback، Aether multi-instance release rollback، GeoData ایران و subscription compatibility.
+- CI ده Job دارد و علاوه بر validation، نصب clean، integration پنل و Aether، rollback، GeoData ایران و subscription compatibility را اجرا می‌کند.
 - سرور عملیاتی دارای کاربران واقعی است و در تمام توسعه دست‌نخورده می‌ماند. GitHub Actions محیط integration فعلی است؛ سرور تست مستقل در دسترس نیست.
 
 ## مرحلهٔ جاری — PR #22
@@ -36,53 +29,47 @@ PR: https://github.com/abbascamandi/iran-server-stack/pull/22
 
 ### هدف
 
-PR #21 چرخهٔ manual backup/verify/restore را برای Aether h2 از مسیر واقعی CLI و Docker پوشش داد. در بخش 3x-ui نیز testهای موجود upgrade/rollback و recovery را بررسی می‌کنند؛ اما فرمان عمومی `operations.py backup x-ui` و یک restore دستی موفق که هر سه ریشهٔ پایدار پنل را به‌طور واقعی در Compose برگرداند، هنوز end-to-end آزمایش نشده بود.
-
-برای پنل backup باید سه جزء را به‌صورت سازگار ثبت و restore کند:
-- SQLite DB در `runtime/3xui`
-- وضعیت ACME در `runtime/acme`
-- گواهی‌ها در `runtime/certs`
+چرخهٔ عمومی manual backup/verify/restore پنل 3x-ui هنوز در Compose واقعیِ checkout موقت به‌صورت end-to-end آزمایش نشده بود. backup پنل باید SQLite DB در `runtime/3xui`، وضعیت ACME در `runtime/acme` و گواهی‌ها در `runtime/certs` را باهم نگهداری و restore کند.
 
 ### محدودهٔ تغییر
 
-فایل اجرایی تغییرکرده:
-- `scripts/test_full_stack_installer_e2e.py`
-
-فایل مرجع بازیابی:
-- `readme_temp`
-
-کد عملیاتی `scripts/operations.py` و تعریف workflow تغییر نکرده‌اند. تست موجود `installer-full-stack-clean-install-e2e` از مسیر واقعی `installer.py --all` اجرا می‌شود و پس از بررسی سلامت کل stack، فرمان‌های واقعی backup و restore را برای سرویس Compose-owned پنل اجرا می‌کند.
+- `scripts/test_full_stack_installer_e2e.py`: توسعهٔ سناریوی integration full-stack با داده‌های مصنوعی و مسیرهای CLI واقعی.
+- `readme_temp`: مرجع بازیابی و ثبت دقیق خطا/اصلاحات این مرحله.
+- هیچ تغییر در `scripts/operations.py` یا workflow اصلی انجام نشده است.
 
 ### سناریوی integration
 
-1. نصب واقعی Aether h2، Psiphon و 3x-ui در checkout موقت و با پورت‌های اختصاصی انجام می‌شود.
-2. هویت image کانتینر پنل با digest قفل‌شده بررسی می‌شود.
-3. داده‌های sentinel کاملاً synthetic به SQLite، ACME و certificate roots اضافه می‌شوند.
-4. فرمان واقعی `operations.py backup x-ui --yes` اجرا و metadata، image، دلیل `manual-backup`، restorable flag، مجوزهای `0600/0700` و محتوای هر سه root کنترل می‌شود.
-5. فرمان واقعی `backup-verify BACKUP_ID` checksum و خوانایی gzip/tar را بررسی می‌کند.
-6. پس از backup، مقدار sentinel در SQLite و فایل‌های ACME/certs تغییر می‌کنند و فایل‌های جدید ساخته می‌شوند.
-7. فرمان واقعی `restore-backup BACKUP_ID --yes` باید safety snapshot بسازد، هر سه root را بازگرداند، پنل را با همان image بالا بیاورد و health کامل پنل را پاس کند.
-8. مقدار اولیهٔ SQLite و دو فایل اصلی باید بازگردند و فایل‌های پس از backup حذف شوند.
-9. metadata و آرشیو `pre-restore` باید وضعیت تغییرکردهٔ SQLite، ACME و certs را حفظ کنند.
-10. backup دستی اصلی باید byte-for-byte دست‌نخورده بماند و پس از restore نیز از `backup-verify` عبور کند.
+1. نصب واقعی Aether h2، Psiphon و 3x-ui در checkout موقت با پورت‌های مجزا.
+2. بررسی digest image پنل و health کل stack.
+3. ساخت sentinelهای synthetic در SQLite، ACME و certificate roots.
+4. اجرای `operations.py backup x-ui --yes` و بررسی metadata، image، reason، restorable، مجوزهای `0600/0700` و محتوای سه root.
+5. اجرای `backup-verify BACKUP_ID`.
+6. تغییر sentinelها و ایجاد فایل‌های پس از backup.
+7. اجرای `restore-backup BACKUP_ID --yes`، بررسی pre-restore safety snapshot، بازگشت سه root، حذف فایل‌های جدید، راه‌اندازی پنل با همان digest و health کامل.
+8. اثبات اینکه backup اصلی byte-for-byte دست‌نخورده و پس از restore همچنان قابل‌verify است.
 
-### نتیجهٔ نخستین CI و اصلاح
+### نتایج CI و اصلاحات
 
-در هر دو اجرای اولیهٔ PR #22، ۹ Job از ۱۰ Job موفق شدند. تنها Job full-stack installer در مرحلهٔ اجرای تست با خطای قطعی Python متوقف شد:
+**اجرای اول، SHA `e4466e4b933175dda279cdb47f6a406b6a4f171e`:**
+- هر دو رویداد Push و Pull Request در ۹ Job از ۱۰ Job موفق شدند.
+- Job full-stack به خطای تست `name 'tarfile' is not defined` برخورد کرد.
+- اصلاح: اضافه‌شدن `import tarfile` به فایل تست؛ بدون تغییر در منطق عملیات یا assertionها.
 
-`FAIL: name 'tarfile' is not defined`
-
-بررسی لاگ هر دو رویداد Push و Pull Request نشان داد که آزمون به `tarfile.open(...)` نیاز دارد، اما ماژول `tarfile` در importهای فایل تست فراموش شده بود. این ایراد مربوط به خود test harness بود، نه شکست عملیات backup/restore یا محیط Docker.
-
-اصلاح فعلی فقط اضافه‌کردن `import tarfile` به `scripts/test_full_stack_installer_e2e.py` است. هیچ assertion، health check، قرارداد امنیتی یا رفتار عملیاتی کاهش یا تغییر نکرده است. پس از این commit، هر دو رویداد CI باید دوباره اجرا و لاگ full-stack از ابتدا بررسی شوند؛ هنوز نتیجهٔ موفق این مرحله اثبات نشده است.
+**اجرای دوم، SHA `881e384094012a68d72622e649854389c4a85341`:**
+- Push run ID `51906908629` در Job full-stack با این خطا متوقف شد: `Manual panel backup did not preserve the SQLite sentinel`.
+- در زمان بررسی، Pull Request run ID `51906911691` نیز در حال اجرا بود.
+- بررسی کد نشان داد استفاده از `with sqlite3.connect(...) as db` فقط transaction context را مدیریت می‌کند و خود Connection را نمی‌بندد. در نتیجه تست، اتصال SQLite خود را هنگام backup باز نگه می‌داشت؛ این شرایط با توقف پنل و snapshot معمول production یکسان نیست و می‌توانست WAL را جدا از DB اصلی نگه دارد.
+- اصلاح جاری در فایل تست: یک context manager کوچک `sqlite_connection` اضافه شده است که transaction را مدیریت و در `finally` اتصال SQLite را واقعاً close می‌کند. هر شش context اتصال تست به آن منتقل شده‌اند.
+- این اصلاح تست را به وضعیت واقع‌گرایانهٔ بعد از بسته‌شدن اتصال نویسنده نزدیک می‌کند؛ هیچ تغییری در رفتار production backup، restore، health check یا سطح ایمنی داده نشده است.
+- commit اصلاح جدید باید از روی branch بررسی و CI هر دو رویداد آن از نو ارزیابی شود؛ هنوز موفقیت نهایی اثبات نشده است.
 
 ### محدودیت‌های عمدی
 
-- فقط پنل 3x-ui در checkout موقت full-stack؛ هیچ سرویس عملیاتی تغییر نمی‌کند.
-- فقط داده‌های synthetic؛ هیچ credential، inbound واقعی، client واقعی یا گواهی واقعی وارد نمی‌شود.
-- imageها همان imageهای digest-pinned lock مخزن هستند.
+- تمام عملیات در checkout و runtime موقت GitHub Actions انجام می‌شوند.
+- فقط sentinelهای synthetic؛ بدون credential، inbound، client، certificate یا دادهٔ واقعی.
+- فقط imageهای digest-pinned مخزن.
 - هیچ production runtime، backup، WARP identity، secret، certificate واقعی یا دادهٔ کاربر استفاده نمی‌شود.
-- قرارداد health check، کد backup/restore و پیکربندی محصول تضعیف یا تغییر نمی‌کنند.
+- health checks، ownership validation و integrity assertions تضعیف نمی‌شوند.
 - سرور عملیاتی و کاربران آن کاملاً خارج از محدوده‌اند.
 
 ## اصول ایمنی ثابت
@@ -94,12 +81,12 @@ PR #21 چرخهٔ manual backup/verify/restore را برای Aether h2 از مس
 - تغییرات روی branch جدا و از طریق PR ارائه شوند.
 - هر PR بدون تأیید صریح کاربر Merge نشود.
 - خطاهای health، ownership یا data integrity را با retry یا assertion ضعیف پنهان نکن.
-- YAGNI/KISS رعایت شود؛ قابلیت عملیاتی جدید یا abstraction غیرضروری اضافه نشود.
+- YAGNI/KISS رعایت شود.
 
 ## گام‌های بعدی
 
-1. بررسی شود commit اصلاح import روی branch مربوط به PR #22 قرار گرفته باشد.
-2. نتایج هر دو اجرای Push و Pull Request برای SHA دقیق جدید دریافت شود.
-3. اگر هر اجرا fail شد، فقط لاگ Job شکست‌خورده بررسی شود؛ خطای محیطی از باگ test/code تفکیک شود.
-4. در صورت موفقیت تمام ۱۰ Job در هر دو رویداد، PR و SHA دقیق گزارش شود و برای Merge طبق مجوز کاربر عمل شود.
-5. پس از Merge احتمالی، `readme_temp` برای مرحلهٔ بعد براساس وضعیت واقعی main از نو نوشته شود.
+1. SHA جدید branch و PR #22 بررسی شود.
+2. هر دو اجرای Push و Pull Request برای SHA دقیق جدید تا پایان بررسی شوند.
+3. در صورت شکست، لاگ دقیق خوانده و تنها علت واقعی اصلاح شود؛ خطای محیطی از باگ محصول/تست جدا شود.
+4. پس از موفقیت تمام ۱۰ Job در هر دو رویداد، PR و SHA دقیق گزارش شود و طبق مجوز کاربر merge شود.
+5. پس از Merge، مرحلهٔ بعدی پیشنهادی بررسی و تست چرخهٔ backup pruning است: dry-run باید بدون حذف عمل کند، `--keep` باید برای هر سرویس مستقل باشد، و safety snapshots/backupهای invalid نباید حذف شوند. ابتدا رفتار فعلی و تست‌های موجود بررسی شود؛ تغییر کد فقط در صورت اثبات شکاف.
