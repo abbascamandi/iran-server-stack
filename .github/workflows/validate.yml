@@ -94,6 +94,22 @@ jobs:
       - name: Exercise official Aether update and rollback with disposable runtime data
         run: sudo -n python scripts/test_aether_upgrade.py
 
+  aether-release-rollback-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify Docker and Buildx are available
+        run: |
+          sudo docker version
+          sudo docker compose version
+          sudo docker buildx version
+      - name: Exercise real Aether promotion and multi-instance release rollback
+        run: sudo -n python scripts/test_aether_release_rollback.py
+
   panel-upgrade-rollback-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
