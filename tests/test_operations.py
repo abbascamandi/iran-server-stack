@@ -1604,9 +1604,9 @@ class PanelHealthTests(unittest.TestCase):
             for name in ("3xui", "acme", "certs"):
                 (data / name).mkdir()
             backups_parent.mkdir()
-            with patch.object(operations, "EXISTING_AETHER_XRAY_PROJECT_DIRECTORY", project), \\
-                 patch.object(operations, "EXISTING_AETHER_XRAY_COMPOSE_FILE", compose), \\
-                 patch.object(operations, "EXISTING_AETHER_XRAY_DATA_DIRECTORY", data), \\
+            with patch.object(operations, "EXISTING_AETHER_XRAY_PROJECT_DIRECTORY", project), \
+                 patch.object(operations, "EXISTING_AETHER_XRAY_COMPOSE_FILE", compose), \
+                 patch.object(operations, "EXISTING_AETHER_XRAY_DATA_DIRECTORY", data), \
                  patch.object(operations, "EXISTING_AETHER_XRAY_BACKUP_DIRECTORY", backups):
                 previous = (
                     operations.PROJECT_NAME, operations.COMPOSE_PROJECT_DIRECTORY,
@@ -1627,9 +1627,9 @@ class PanelHealthTests(unittest.TestCase):
                      operations.BACKUP_DIR, operations.EXISTING_AETHER_XRAY) = previous
 
     def test_existing_aether_xray_compose_prefix_targets_exact_project_and_file(self):
-        with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
-             patch.object(operations, "PROJECT_NAME", "aether-xray"), \\
-             patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", Path("/opt/aether-xray")), \\
+        with patch.object(operations, "EXISTING_AETHER_XRAY", True), \
+             patch.object(operations, "PROJECT_NAME", "aether-xray"), \
+             patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", Path("/opt/aether-xray")), \
              patch.object(operations, "COMPOSE_FILE_PATH", Path("/opt/aether-xray/compose.yaml")):
             command = operations._compose_prefix("x-ui", None)
         self.assertEqual(command[:7], [
@@ -1651,9 +1651,9 @@ class PanelHealthTests(unittest.TestCase):
             (external_runtime / "3xui" / "x-ui.db").write_text("old-db", encoding="utf-8")
             (external_runtime / "acme" / "account.conf").write_text("old-acme", encoding="utf-8")
             (external_runtime / "certs" / "panel.crt").write_text("old-cert", encoding="utf-8")
-            with patch.object(operations, "ROOT", repository), \\
-                 patch.object(operations, "RUNTIME_DIR", external_runtime), \\
-                 patch.object(operations, "BACKUP_DIR", backups), \\
+            with patch.object(operations, "ROOT", repository), \
+                 patch.object(operations, "RUNTIME_DIR", external_runtime), \
+                 patch.object(operations, "BACKUP_DIR", backups), \
                  patch.object(operations, "EXISTING_AETHER_XRAY", True):
                 metadata = operations.create_snapshot(
                     "x-ui",
@@ -1683,7 +1683,7 @@ class PanelHealthTests(unittest.TestCase):
                     "INSERT INTO settings(key, value) VALUES (?, ?)",
                     [("subPort", "2096"), ("webBasePath", "short-route-16")],
                 )
-            with patch.object(operations, "RUNTIME_DIR", runtime), \\
+            with patch.object(operations, "RUNTIME_DIR", runtime), \
                  patch.object(operations, "EXISTING_AETHER_XRAY", True):
                 self.assertEqual(operations.existing_xui_subscription_port(), 2096)
                 self.assertEqual(operations.existing_xui_web_base_path(), "short-route-16")
@@ -1711,10 +1711,10 @@ class PanelHealthTests(unittest.TestCase):
                 ],
                 "HostConfig": {"NetworkMode": "host"},
             }
-            with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
-                 patch.object(operations, "PROJECT_NAME", "aether-xray"), \\
-                 patch.object(operations, "RUNTIME_DIR", data), \\
-                 patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", root / "aether-xray"), \\
+            with patch.object(operations, "EXISTING_AETHER_XRAY", True), \
+                 patch.object(operations, "PROJECT_NAME", "aether-xray"), \
+                 patch.object(operations, "RUNTIME_DIR", data), \
+                 patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", root / "aether-xray"), \
                  patch.object(operations, "COMPOSE_FILE_PATH", root / "aether-xray" / "compose.yaml"):
                 operations.validate_container_scope("x-ui", container)
                 container["Config"]["Labels"]["com.docker.compose.project.config_files"] = str(root / "wrong.yaml")
@@ -1742,10 +1742,10 @@ class PanelHealthTests(unittest.TestCase):
                 "volumes": volumes,
             }}}
             result = SimpleNamespace(returncode=0, stdout=json.dumps(resolved), stderr="")
-            with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
-                 patch.object(operations, "RUNTIME_DIR", data), \\
-                 patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", project), \\
-                 patch.object(operations, "COMPOSE_FILE_PATH", compose_file), \\
+            with patch.object(operations, "EXISTING_AETHER_XRAY", True), \
+                 patch.object(operations, "RUNTIME_DIR", data), \
+                 patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", project), \
+                 patch.object(operations, "COMPOSE_FILE_PATH", compose_file), \
                  patch.object(operations.subprocess, "run", return_value=result) as run:
                 operations.verify_existing_aether_xray_compose_definition()
                 command = run.call_args.args[0]
@@ -1771,23 +1771,23 @@ class PanelHealthTests(unittest.TestCase):
         container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
         backup = {"backup_id": "20261226T120000Z-x-ui-1234abcd"}
         env_file = Path("/opt/aether-xray/.env")
-        with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
-             patch.object(operations, "EXPECTED_XUI_SUBSCRIPTION_PORT", None), \\
-             patch.object(operations, "verify_existing_aether_xray_compose_definition") as verify_compose, \\
-             patch.object(operations, "existing_xui_subscription_port", return_value=2096) as read_port, \\
-             patch.object(operations, "xui_data_preservation_manifest", return_value={"integrity": "ok", "inbound_count": 2}) as preservation, \\
-             patch.object(operations, "verify_xui_data_preservation") as verify_preservation, \\
-             patch.object(operations.stack, "render") as render, \\
-             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \\
-             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \\
-             patch.object(operations, "inspect_container", return_value=container), \\
-             patch.object(operations, "_verify_started_xui") as health, \\
-             patch.object(operations, "env_file_for", return_value=env_file), \\
-             patch.object(operations, "confirm"), \\
-             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \\
-             patch.object(operations, "run_compose") as compose, \\
-             patch.object(operations, "create_snapshot", return_value=backup), \\
-             patch.object(operations, "write_metadata") as metadata, \\
+        with patch.object(operations, "EXISTING_AETHER_XRAY", True), \
+             patch.object(operations, "EXPECTED_XUI_SUBSCRIPTION_PORT", None), \
+             patch.object(operations, "verify_existing_aether_xray_compose_definition") as verify_compose, \
+             patch.object(operations, "existing_xui_subscription_port", return_value=2096) as read_port, \
+             patch.object(operations, "xui_data_preservation_manifest", return_value={"integrity": "ok", "inbound_count": 2}) as preservation, \
+             patch.object(operations, "verify_xui_data_preservation") as verify_preservation, \
+             patch.object(operations.stack, "render") as render, \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "_verify_started_xui") as health, \
+             patch.object(operations, "env_file_for", return_value=env_file), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
+             patch.object(operations, "run_compose") as compose, \
+             patch.object(operations, "create_snapshot", return_value=backup), \
+             patch.object(operations, "write_metadata") as metadata, \
              patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
             result = operations.cmd_update_xui(SimpleNamespace(yes=True))
         self.assertEqual(result, 0)
