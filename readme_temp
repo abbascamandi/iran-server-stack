@@ -18,64 +18,64 @@
 - نسخه‌های پایه: Aether `v2.5.0` و 3x-ui `v3.13.0`؛ digestها در `versions.lock.json` قفل هستند.
 - CI فعلی ۹ Job دارد: unit/manifest validation، پنل runtime، نصب تمیز پنل، نصب تمیز Aether h2، نصب full-stack، پنل upgrade/rollback، Aether upgrade/rollback، GeoData ایران و subscription compatibility.
 - PR #18 در هر دو رویداد Push و Pull Request با موفقیت کامل گذشت؛ هر ۹ Job در هر دو اجرا سبز شدند.
-- هیچ PR باز دیگری در زمان شروع این مرحله وجود نداشت.
+- سرور عملیاتی و کاربران واقعی آن در تمام توسعه دست‌نخورده می‌مانند.
 
-## مرحلهٔ جاری — PR بعدی
+## مرحلهٔ جاری — PR #19
 
 Branch: `test/aether-release-rollback-integration`
 
-عنوان پیشنهادی PR: `Test real multi-instance Aether release rollback`
+عنوان: `Test real multi-instance Aether release rollback`
 
 ### دلیل انتخاب
 
-مسیر عملیاتی `rollback-release` در `scripts/operations.py` یک rollback گروهی برای همهٔ نمونه‌های Aether در یک release است. در حال حاضر:
-- `scripts/test_aether_upgrade.py` چرخهٔ واقعی update و rollback یک نمونهٔ منفرد h2 را روی Docker و imageهای رسمی آزمایش می‌کند.
-- `tests/test_operations.py` منطق rollback گروهی را با mock/unit test بررسی می‌کند.
-- هنوز یک آزمون integration واقعی برای به‌روزرسانی هم‌زمان h2 و Psiphon، promotion lock و rollback گروهی هر دو نمونه وجود ندارد.
+- `scripts/test_aether_upgrade.py` اکنون مسیر واقعی update و rollback تک‌نمونه h2 را آزمایش می‌کند.
+- تست‌های `tests/test_operations.py` رفتار گروهی `rollback-release` را با mock/unit test بررسی می‌کنند.
+- هنوز تست end-to-end واقعی برای ارتقای هم‌زمان h2 و Psiphon، promotion lock مشترک و rollback گروهی هر دو نمونه وجود نداشت.
+- این عملیات برای ایمنی rollout مهم است: lock فقط پس از بازگشت موفق تمام نمونه‌ها باید به نسخهٔ قبلی برگردد و هر نمونه backup مستقل خودش را لازم دارد.
 
-این مسیر برای ایمنی release مهم است: اگر lock به candidate promote شده باشد، rollback باید هر نمونهٔ candidate-running را با backup مخصوص همان نمونه برگرداند و فقط پس از سلامت هر دو، lock مشترک Aether را به نسخهٔ قبلی بازگرداند.
+### پیاده‌سازی فعلی
 
-### سناریوی integration موردنظر
+فایل جدید: `scripts/test_aether_release_rollback.py`
 
-فقط روی runner موقت Ubuntu 24.04 در GitHub Actions و checkout موقت اجرا شود:
+Job جدید در `.github/workflows/validate.yml`:
+`aether-release-rollback-integration`
 
-1. در checkout ایزوله، image رسمی Aether `v2.4.0` به‌عنوان baseline نصب شود؛ tag به digest resolve شود.
-2. candidate همان image digest-pinned فعلی مخزن (فعلاً `v2.5.0`) باشد. lock اصلی مخزن تغییر نکند؛ baseline فقط در checkout موقت تنظیم شود.
-3. با installer واقعی، فقط دو ماژول `h2` و `psiphon` نصب شوند؛ برای هرکدام پورت loopback آزاد و sentinel دادهٔ ساختگی اختصاص یابد.
-4. سلامت اولیهٔ هر دو نمونه با health check موجود بررسی شود؛ h2 باید قرارداد `warp=on` و Psiphon باید `warp=off` را پاس کند.
-5. هر دو نمونه با فرمان واقعی `operations.py update-aether` جداگانه ارتقا یابند؛ backup ID هر نمونه استخراج و snapshot/metadata و حفظ sentinel بررسی شود.
-6. فرمان واقعی `releases.py promote aether` با تأیید ورودی دقیق اجرا شود؛ تأیید شود lock فعال candidate شده، ولی کانتینرها توسط promotion تغییر نکرده‌اند.
-7. یک rollback-release ناقص با فقط یکی از backup IDها اجرا شود؛ باید پیش از downtime یا ساخت safety snapshot رد شود و هر دو کانتینر، داده‌ها و lock candidate بدون تغییر بمانند.
-8. rollback گروهی واقعی با هر دو backup ID اجرا شود.
-9. هر دو image به baseline قبلی برگردند، هر دو SOCKS5 HTTPS/WARP health check سبز شوند، sentinelها حفظ شوند، metadata هر دو به `rolled-back` تغییر کند و برای هرکدام safety snapshot مستقل وجود داشته باشد.
-10. فقط پس از rollback موفق همهٔ نمونه‌ها، active Aether lock باید به baseline قبلی بازگردد.
-11. پاک‌سازی فقط Compose project و کانتینرهای همان checkout موقت انجام شود؛ حتی در صورت failure.
+سناریوی تست:
+1. checkout موقت با دو نمونهٔ h2 و Psiphon و image رسمی baseline برابر Aether `v2.4.0` (resolve شده به digest).
+2. استفاده از image فعلی قفل‌شدهٔ مخزن (فعلاً `v2.5.0`) به‌عنوان candidate؛ تغییر baseline فقط در checkout موقت.
+3. نصب واقعی دو ماژول از مسیر `installer.py --modules h2 psiphon`، هر دو با پورت loopback و sentinel دادهٔ ساختگی.
+4. ارتقای واقعی هر دو نمونه با `operations.py update-aether` و ثبت دو backup ID مستقل.
+5. اجرای واقعی `releases.py promote aether` با تأیید تعاملی و بررسی lock فعال candidate.
+6. اجرای عمدی `rollback-release` با یک backup ID ناقص؛ باید preflight آن را پیش از downtime/snapshot رد کند، در حالی‌که هر دو کانتینر و lock candidate سالم و بدون تغییر باقی بمانند.
+7. اجرای rollback گروهی با هر دو backup ID از طریق `operations.py rollback-release`.
+8. بررسی بازگشت هر دو image به baseline، سلامت HTTPS/SOCKS5 و حالت WARP مورد انتظار هر نمونه، حفظ sentinelها، metadata با وضعیت `rolled-back`، safety snapshot مستقل برای هر نمونه و بازگشت Aether lock به baseline.
+9. پاک‌سازی فقط Compose project و کانتینرهای همین checkout موقت، حتی در صورت failure.
 
-### محدوده و عدم‌هدف‌ها
+### محدوده و موارد عمداً خارج از تست
 
-- فقط h2 و Psiphon فعلی؛ نه افزودن instance جدید و نه تست panel.
-- هیچ منطق عملیاتی جدید یا تغییر در `operations.py` مگر اینکه تست integration یک bug واقعی نشان بدهد.
-- هیچ‌یک از تست‌ها به سرور عملیاتی یا runtime واقعی متصل نشوند.
-- candidate به‌صورت خودکار promote نشود؛ promotion فقط داخل checkout موقت و برای اثبات مسیر release انجام شود.
-- آزمون خطاهای بازیابی پیچیده‌ای که unit testهای فعلی پوشش می‌دهند تکرار نشود؛ تمرکز این مرحله بر اجرای واقعی مسیر موفق، preflight backup ناقص و بازگشت lock است.
+- فقط h2 و Psiphon فعلی؛ پنل 3x-ui در این مرحله دخیل نیست.
+- هیچ قابلیت عملیاتی جدیدی به محصول اضافه نمی‌شود؛ تمرکز بر اعتبارسنجی اجرای واقعی منطق موجود است.
+- خطاهای بازیابی پیچیده‌ای که unit testهای فعلی پوشش می‌دهند تکرار نمی‌شوند؛ این مرحله successful group rollback و preflight ناقص را در Docker واقعی آزمایش می‌کند.
+- candidate فقط داخل checkout موقت promote می‌شود و lock مخزن اصلی تغییر نمی‌کند.
 
 ## اصول ایمنی ثابت
 
-- سرور عملیاتی دارای کاربران واقعی است و مطلقاً دست‌نخورده باقی می‌ماند؛ هیچ SSH، نصب، restart، update یا تغییری روی آن انجام نشود.
+- هیچ SSH، نصب، restart، update یا تغییری روی سرور عملیاتی انجام نشود.
 - فقط GitHub Actions runner موقت محیط integration است؛ سرور تست مستقل در دسترس نیست.
 - هرگز `.env`، runtime، دیتابیس، backup، WARP identity، certificate، secret، credential یا دادهٔ کاربر وارد Git یا artifact نشود.
 - تمام imageهای مورد استفاده رسمی و digest-pinned باشند.
 - پورت‌های نمونه فقط روی `127.0.0.1` bind شوند.
-- در تست‌ها از health check موجود استفاده شود؛ timeout گذرای egress می‌تواند با retry محدود مدیریت شود، اما mismatch مربوط به WARP یا خطای پیکربندی نباید نادیده گرفته شود.
+- از health check موجود استفاده شود؛ timeout گذرای egress فقط با retry محدود و بدون تضعیف قرارداد سلامت مدیریت شود.
+- mismatch مربوط به WARP، خطای پیکربندی و سایر خطاهای غیرموقت نادیده گرفته نشوند.
 - از `git add .` و `git add --all` استفاده نشود.
-- تغییرات روی branch جداگانه و در PR ارائه شوند.
+- تغییرات در branch جداگانه و PR ارائه شوند.
 - هیچ PR بدون تأیید صریح کاربر Merge نشود.
-- YAGNI/KISS: قابلیت جدید، abstraction یا تکرار تست بدون نیاز واقعی اضافه نشود.
+- YAGNI/KISS رعایت شود.
 
 ## گام‌های نزدیک
 
-1. پیاده‌سازی `scripts/test_aether_release_rollback.py` با سناریوی integration بالا.
-2. افزودن یک Job مستقل برای تست rollback چندنمونه‌ای در `.github/workflows/validate.yml`.
-3. اجرای CI هر دو رویداد Push و Pull Request؛ بررسی لاگ هر failure و اصلاح حداقلی فقط در صورت bug واقعی.
-4. بازبینی diff و نتایج؛ PR برای بررسی ارائه شود و بدون approval صریح merge نشود.
-5. پس از تکمیل/ادغام این مرحله، `readme_temp` را برای مرحلهٔ بعد براساس وضعیت واقعی main به‌طور کامل بازنویسی کن.
+1. بازبینی فایل تست، workflow و این recovery note.
+2. اجرای CI در هر دو رویداد Push و Pull Request؛ هر failure از روی log بررسی شود.
+3. تأیید شود تست واقعی promotion، رد backup ناقص، rollback گروهی و برگشت lock در هر دو رویداد سبز است.
+4. پس از موفقیت همهٔ Jobها، diff و نتیجهٔ PR #19 برای بررسی ارائه شود؛ بدون تأیید صریح merge نشود.
+5. پس از ادغام احتمالی، `readme_temp` را برای مرحلهٔ بعدی از وضعیت واقعی main کامل بازنویسی کن.
