@@ -73,12 +73,12 @@ jobs:
       - name: Add the repository's exact Iran routing fixture
         run: cp ci/3xui_geodata_routing_test.go "$RUNNER_TEMP/3x-ui-v3.13.0/internal/web/service/iran_server_stack_geodata_routing_test.go"
       - name: Build the Xray core used by v3.13.0
-        working-directory: \${{ runner.temp }}/3x-ui-v3.13.0
+        working-directory: ${{ runner.temp }}/3x-ui-v3.13.0
         run: go build -o "$RUNNER_TEMP/xray-v3.13.0" github.com/xtls/xray-core/main
       - name: Test Iran GeoIP and GeoSite routing downloads and real-core routing
-        working-directory: \${{ runner.temp }}/3x-ui-v3.13.0
+        working-directory: ${{ runner.temp }}/3x-ui-v3.13.0
         env:
-          XRAY_E2E_BINARY: \${{ runner.temp }}/xray-v3.13.0
+          XRAY_E2E_BINARY: ${{ runner.temp }}/xray-v3.13.0
         run: >-
           go test ./internal/web/service
           -run '^(TestMissingGeofiles|TestRestartXrayDownloadsAGeofileItsConfigNamesBeforeStartingTheCore|TestRealCoreRoutesOnAGeofileDownloadedForItsConfig|TestIranServerStackRoutingGeodataNamesBothIranAssets)$'
@@ -96,12 +96,12 @@ jobs:
       - name: Fetch the exact upstream v3.13.0 source
         run: git clone --depth 1 --branch v3.13.0 https://github.com/MHSanaei/3x-ui.git "$RUNNER_TEMP/3x-ui-v3.13.0"
       - name: Build the Xray core used by v3.13.0
-        working-directory: \${{ runner.temp }}/3x-ui-v3.13.0
+        working-directory: ${{ runner.temp }}/3x-ui-v3.13.0
         run: go build -o "$RUNNER_TEMP/xray-v3.13.0" github.com/xtls/xray-core/main
       - name: Test subscription links, flattened JSON, and real client-to-server traffic
-        working-directory: \${{ runner.temp }}/3x-ui-v3.13.0
+        working-directory: ${{ runner.temp }}/3x-ui-v3.13.0
         env:
-          XRAY_E2E_BINARY: \${{ runner.temp }}/xray-v3.13.0
+          XRAY_E2E_BINARY: ${{ runner.temp }}/xray-v3.13.0
         run: >-
           go test ./internal/sub
           -run '^(TestSubJsonServiceVlessFlattened|TestSubJsonServiceVmessFlattened|TestSubJsonServicePasswordOutboundsAreFlat|TestShareLinkGoldenFixtures|TestShadowsocksRealityGeneratedJSONConnects)$'
