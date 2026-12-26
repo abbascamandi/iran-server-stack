@@ -777,7 +777,7 @@ class OperationsTests(unittest.TestCase):
 
     def test_backup_verify_reads_each_archive_payload_completely(self):
         backup_id = "20261226T120000Z-aether-h2-1234abcd"
-        metadata = {"archive": backup_id + ".tar.gz"}
+        metadata = {"archive": backup_id + ".tar.gz", "service": "aether-h2"}
 
         class FakeArchive:
             def __enter__(self):
@@ -789,11 +789,17 @@ class OperationsTests(unittest.TestCase):
             def getmembers(self):
                 return [
                     SimpleNamespace(
+                        name="runtime/aether/h2",
+                        size=0,
+                        isdir=lambda: True,
+                        isfile=lambda: False,
+                    ),
+                    SimpleNamespace(
                         name="runtime/aether/h2/state",
                         size=4,
                         isdir=lambda: False,
                         isfile=lambda: True,
-                    )
+                    ),
                 ]
 
             def extractfile(self, member):
@@ -815,6 +821,37 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertIn("INVALID archive", output.getvalue())
         self.assertIn("Incomplete file in backup archive", output.getvalue())
+
+    def test_backup_verify_rejects_unsafe_archive_path(self):
+        backup_id = "20261226T130000Z-aether-h2-1234abcd"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive_path = Path(temp_dir) / f"{backup_id}.tar.gz"
+            with operations.tarfile.open(archive_path, "w:gz") as archive:
+                unsafe = operations.tarfile.TarInfo("../outside")
+                unsafe.type = operations.tarfile.DIRTYPE
+                archive.addfile(unsafe)
+
+            metadata = {
+                "archive": archive_path.name,
+                "service": "aether-h2",
+            }
+            output = io.StringIO()
+            with patch.object(
+                operations,
+                "_backup_inventory",
+                return_value=[(backup_id, metadata, None)],
+            ), patch.object(
+                operations,
+                "BACKUP_DIR",
+                Path(temp_dir),
+            ), redirect_stdout(output):
+                result = operations.cmd_backup_verify(
+                    SimpleNamespace(backup_id=backup_id)
+                )
+
+        self.assertEqual(result, 1)
+        self.assertIn("INVALID archive", output.getvalue())
+        self.assertIn("Unsafe path", output.getvalue())
 
     def test_snapshot_checksum_detects_archive_tampering(self):
         with tempfile.TemporaryDirectory() as temp_dir:
