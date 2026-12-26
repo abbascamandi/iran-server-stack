@@ -1035,7 +1035,15 @@ def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
 
 
 def write_metadata(path: Path, metadata: dict[str, Any]) -> None:
+    if BACKUP_DIR.is_symlink():
+        raise OperationsError("Backup directory must not be a symlink")
     BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(BACKUP_DIR, 0o700)
+    except OSError as exc:
+        raise OperationsError(
+            "Could not secure backup directory permissions (required mode: 0700)"
+        ) from exc
     temporary = path.with_name(path.name + f".{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("x", encoding="utf-8") as handle:
