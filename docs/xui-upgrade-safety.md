@@ -10,9 +10,9 @@ repository runtime/, production databases, real certificates, ACME accounts,
 or real client records.
 
 The baseline and candidate images are pinned by their published multi-platform
-manifest digests in the test script. This test does not change
-versions.lock.json; the deployed/default image remains unchanged until a
-separate reviewed decision.
+manifest digests in the test script. This test itself does not change `versions.lock.json`. Promotion of the
+candidate to the clean-install baseline is handled by a separate reviewed
+change after the integration and compatibility checks pass.
 
 ## What the upgrade test proves
 
