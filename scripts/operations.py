@@ -705,6 +705,33 @@ def cmd_backup_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def verify_archive_payloads(archive_path: Path) -> None:
+    """Read every regular file in an archive and verify its declared length."""
+    with tarfile.open(archive_path, "r:gz") as archive:
+        for member in archive.getmembers():
+            if member.isdir():
+                continue
+            if not member.isfile() or member.size < 0:
+                raise OperationsError(
+                    f"Unsupported file type in backup archive: {member.name}"
+                )
+            source = archive.extractfile(member)
+            if source is None:
+                raise OperationsError(
+                    f"Could not read backup member: {member.name}"
+                )
+            with source:
+                total = 0
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+            if total != member.size:
+                raise OperationsError(
+                    f"Incomplete file in backup archive: {member.name}"
+                )
+
 def cmd_backup_verify(args: argparse.Namespace) -> int:
     records = _backup_inventory()
     if args.backup_id:
@@ -718,10 +745,9 @@ def cmd_backup_verify(args: argparse.Namespace) -> int:
             failed += 1
             continue
         try:
-            with tarfile.open(BACKUP_DIR / metadata["archive"], "r:gz") as archive:
-                archive.getmembers()
-            print(f"{backup_id}: checksum and gzip/tar readability verified")
-        except (tarfile.TarError, OSError, EOFError) as exc:
+            verify_archive_payloads(BACKUP_DIR / metadata["archive"])
+            print(f"{backup_id}: checksum and full archive payload verified")
+        except (tarfile.TarError, OSError, EOFError, OperationsError) as exc:
             print(f"{backup_id}: INVALID archive ({exc})")
             failed += 1
     return 1 if failed else 0
