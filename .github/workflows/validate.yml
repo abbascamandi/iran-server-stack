@@ -78,6 +78,22 @@ jobs:
       - name: Run the real full-stack installer in a disposable checkout
         run: sudo -n python scripts/test_full_stack_installer_e2e.py
 
+  aether-upgrade-rollback-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify Docker and Buildx are available
+        run: |
+          sudo docker version
+          sudo docker compose version
+          sudo docker buildx version
+      - name: Exercise official Aether update and rollback with disposable runtime data
+        run: sudo -n python scripts/test_aether_upgrade.py
+
   panel-upgrade-rollback-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
