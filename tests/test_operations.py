@@ -1875,16 +1875,19 @@ class PanelHealthTests(unittest.TestCase):
             }, None),
         ]
         output = io.StringIO()
-        with patch.object(operations, "_backup_inventory", return_value=records), \\
-             patch.object(
-                 operations,
-                 "validate_snapshot_archive",
-                 side_effect=[
-                     operations.OperationsError("Required directory missing"),
-                     None,
-                     None,
-                 ],
-             ) as validate, redirect_stdout(output):
+        with (
+            patch.object(operations, "_backup_inventory", return_value=records),
+            patch.object(
+                operations,
+                "validate_snapshot_archive",
+                side_effect=[
+                    operations.OperationsError("Required directory missing"),
+                    None,
+                    None,
+                ],
+            ) as validate,
+            redirect_stdout(output),
+        ):
             result = operations.cmd_backup_prune(
                 SimpleNamespace(keep=1, apply=False, yes=False)
             )
