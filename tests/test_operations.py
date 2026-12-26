@@ -1589,5 +1589,378 @@ class PanelHealthTests(unittest.TestCase):
         write_metadata.assert_called_once()
 
 
+
+    def test_existing_aether_xray_profile_configures_only_external_panel_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "aether-xray"
+            data = project / "data"
+            compose = project / "compose.yaml"
+            backups_parent = root / "backups"
+            backups = backups_parent / "stack-operations"
+            project.mkdir()
+            data.mkdir()
+            compose.write_text("services: {}\\n", encoding="utf-8")
+            for name in ("3xui", "acme", "certs"):
+                (data / name).mkdir()
+            backups_parent.mkdir()
+            with patch.object(operations, "EXISTING_AETHER_XRAY_PROJECT_DIRECTORY", project), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY_COMPOSE_FILE", compose), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY_DATA_DIRECTORY", data), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY_BACKUP_DIRECTORY", backups):
+                previous = (
+                    operations.PROJECT_NAME, operations.COMPOSE_PROJECT_DIRECTORY,
+                    operations.COMPOSE_FILE_PATH, operations.RUNTIME_DIR,
+                    operations.BACKUP_DIR, operations.EXISTING_AETHER_XRAY,
+                )
+                try:
+                    operations.configure_existing_aether_xray_profile()
+                    self.assertEqual(operations.PROJECT_NAME, "aether-xray")
+                    self.assertEqual(operations.COMPOSE_PROJECT_DIRECTORY, project)
+                    self.assertEqual(operations.COMPOSE_FILE_PATH, compose)
+                    self.assertEqual(operations.RUNTIME_DIR, data)
+                    self.assertEqual(operations.BACKUP_DIR, backups)
+                    self.assertTrue(operations.EXISTING_AETHER_XRAY)
+                finally:
+                    (operations.PROJECT_NAME, operations.COMPOSE_PROJECT_DIRECTORY,
+                     operations.COMPOSE_FILE_PATH, operations.RUNTIME_DIR,
+                     operations.BACKUP_DIR, operations.EXISTING_AETHER_XRAY) = previous
+
+    def test_existing_aether_xray_compose_prefix_targets_exact_project_and_file(self):
+        with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
+             patch.object(operations, "PROJECT_NAME", "aether-xray"), \\
+             patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", Path("/opt/aether-xray")), \\
+             patch.object(operations, "COMPOSE_FILE_PATH", Path("/opt/aether-xray/compose.yaml")):
+            command = operations._compose_prefix("x-ui", None)
+        self.assertEqual(command[:7], [
+            "docker", "compose", "--project-directory", "/opt/aether-xray",
+            "--project-name", "aether-xray", "-f",
+        ])
+        self.assertEqual(command[7], "/opt/aether-xray/compose.yaml")
+        self.assertEqual(command[-2:], ["--profile", "panel"])
+
+    def test_existing_aether_xray_snapshot_restores_external_runtime_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            repository = base / "checkout"
+            external_runtime = base / "aether-xray" / "data"
+            backups = base / "aether-xui-backups"
+            repository.mkdir()
+            for name in ("3xui", "acme", "certs"):
+                (external_runtime / name).mkdir(parents=True)
+            (external_runtime / "3xui" / "x-ui.db").write_text("old-db", encoding="utf-8")
+            (external_runtime / "acme" / "account.conf").write_text("old-acme", encoding="utf-8")
+            (external_runtime / "certs" / "panel.crt").write_text("old-cert", encoding="utf-8")
+            with patch.object(operations, "ROOT", repository), \\
+                 patch.object(operations, "RUNTIME_DIR", external_runtime), \\
+                 patch.object(operations, "BACKUP_DIR", backups), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY", True):
+                metadata = operations.create_snapshot(
+                    "x-ui",
+                    "ghcr.io/mhsanaei/3x-ui@sha256:" + "f" * 64,
+                    "unit-test",
+                )
+                self.assertEqual(metadata["roots"], ["3xui", "acme", "certs"])
+                self.assertTrue((backups / f"{metadata['backup_id']}.tar.gz").is_file())
+                (external_runtime / "3xui" / "x-ui.db").write_text("new-db", encoding="utf-8")
+                (external_runtime / "acme" / "account.conf").write_text("new-acme", encoding="utf-8")
+                (external_runtime / "certs" / "panel.crt").write_text("new-cert", encoding="utf-8")
+                operations.restore_snapshot(metadata["backup_id"])
+                self.assertEqual((external_runtime / "3xui" / "x-ui.db").read_text(), "old-db")
+                self.assertEqual((external_runtime / "acme" / "account.conf").read_text(), "old-acme")
+                self.assertEqual((external_runtime / "certs" / "panel.crt").read_text(), "old-cert")
+
+    def test_existing_subscription_port_and_private_route_are_read_from_database(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime = Path(temp_dir)
+            database_dir = runtime / "3xui"
+            database_dir.mkdir()
+            database = database_dir / "x-ui.db"
+            with sqlite3.connect(database) as connection:
+                connection.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
+                connection.executemany(
+                    "INSERT INTO settings(key, value) VALUES (?, ?)",
+                    [("subPort", "2096"), ("webBasePath", "short-route-16")],
+                )
+            with patch.object(operations, "RUNTIME_DIR", runtime), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY", True):
+                self.assertEqual(operations.existing_xui_subscription_port(), 2096)
+                self.assertEqual(operations.existing_xui_web_base_path(), "short-route-16")
+
+
+    def test_existing_container_scope_requires_exact_compose_identity_and_mounts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            data = root / "aether-xray" / "data"
+            mounts = {
+                data / "3xui": "/etc/x-ui",
+                data / "acme": "/root/.acme.sh",
+                data / "certs": "/root/cert",
+            }
+            container = {
+                "Config": {"Labels": {
+                    "com.docker.compose.project": "aether-xray",
+                    "com.docker.compose.service": "x-ui",
+                    "com.docker.compose.project.working_dir": str(root / "aether-xray"),
+                    "com.docker.compose.project.config_files": str(root / "aether-xray" / "compose.yaml"),
+                }},
+                "Mounts": [
+                    {"Type": "bind", "Source": str(source), "Destination": target}
+                    for source, target in mounts.items()
+                ],
+                "HostConfig": {"NetworkMode": "host"},
+            }
+            with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
+                 patch.object(operations, "PROJECT_NAME", "aether-xray"), \\
+                 patch.object(operations, "RUNTIME_DIR", data), \\
+                 patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", root / "aether-xray"), \\
+                 patch.object(operations, "COMPOSE_FILE_PATH", root / "aether-xray" / "compose.yaml"):
+                operations.validate_container_scope("x-ui", container)
+                container["Config"]["Labels"]["com.docker.compose.project.config_files"] = str(root / "wrong.yaml")
+                with self.assertRaises(operations.OperationsError):
+                    operations.validate_container_scope("x-ui", container)
+
+    def test_existing_compose_definition_is_read_only_and_requires_exact_mounts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir) / "aether-xray"
+            data = project / "data"
+            project.mkdir()
+            for name in ("3xui", "acme", "certs"):
+                (data / name).mkdir(parents=True)
+            compose_file = project / "compose.yaml"
+            compose_file.write_text("services: {}\\n", encoding="utf-8")
+            volumes = [
+                {"type": "bind", "source": str(data / "3xui"), "target": "/etc/x-ui"},
+                {"type": "bind", "source": str(data / "acme"), "target": "/root/.acme.sh"},
+                {"type": "bind", "source": str(data / "certs"), "target": "/root/cert"},
+            ]
+            resolved = {"services": {"x-ui": {
+                "container_name": "x-ui-panel",
+                "network_mode": "host",
+                "restart": "unless-stopped",
+                "volumes": volumes,
+            }}}
+            result = SimpleNamespace(returncode=0, stdout=json.dumps(resolved), stderr="")
+            with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
+                 patch.object(operations, "RUNTIME_DIR", data), \\
+                 patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", project), \\
+                 patch.object(operations, "COMPOSE_FILE_PATH", compose_file), \\
+                 patch.object(operations.subprocess, "run", return_value=result) as run:
+                operations.verify_existing_aether_xray_compose_definition()
+                command = run.call_args.args[0]
+                self.assertIn("--project-name", command)
+                self.assertIn("aether-xray", command)
+                self.assertIn(str(compose_file), command)
+                self.assertEqual(run.call_args.kwargs["cwd"], project)
+                resolved["services"]["x-ui"]["volumes"].pop()
+                run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(resolved), stderr="")
+                with self.assertRaises(operations.OperationsError):
+                    operations.verify_existing_aether_xray_compose_definition()
+
+
+    def test_update_xui_existing_profile_uses_external_layout_and_database_port(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261226T120000Z-x-ui-1234abcd"}
+        env_file = Path("/opt/aether-xray/.env")
+        with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
+             patch.object(operations, "EXPECTED_XUI_SUBSCRIPTION_PORT", None), \\
+             patch.object(operations, "verify_existing_aether_xray_compose_definition") as verify_compose, \\
+             patch.object(operations, "existing_xui_subscription_port", return_value=2096) as read_port, \\
+             patch.object(operations, "xui_data_preservation_manifest", return_value={"integrity": "ok", "inbound_count": 2}) as preservation, \\
+             patch.object(operations, "verify_xui_data_preservation") as verify_preservation, \\
+             patch.object(operations.stack, "render") as render, \\
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \\
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \\
+             patch.object(operations, "inspect_container", return_value=container), \\
+             patch.object(operations, "_verify_started_xui") as health, \\
+             patch.object(operations, "env_file_for", return_value=env_file), \\
+             patch.object(operations, "confirm"), \\
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \\
+             patch.object(operations, "run_compose") as compose, \\
+             patch.object(operations, "create_snapshot", return_value=backup), \\
+             patch.object(operations, "write_metadata") as metadata, \\
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            result = operations.cmd_update_xui(SimpleNamespace(yes=True))
+        self.assertEqual(result, 0)
+        verify_compose.assert_called_once()
+        read_port.assert_called_once()
+        render.assert_not_called()
+        self.assertEqual(health.call_count, 2)
+        self.assertEqual(compose.call_count, 3)
+        self.assertEqual(compose.call_args_list[0].args[0], "x-ui")
+        self.assertEqual(compose.call_args_list[1].args[1][:2], ["stop", "x-ui"])
+        self.assertEqual(compose.call_args_list[2].args[1][-1], "x-ui")
+        self.assertEqual(metadata.call_args.args[1]["expected_sub_port"], 2096)
+        self.assertEqual(metadata.call_args.args[1]["data_preservation"], {"integrity": "ok", "inbound_count": 2})
+        self.assertTrue(metadata.call_args.args[1]["data_preservation_verified"])
+        preservation.assert_called_once()
+        verify_preservation.assert_called_once_with({"integrity": "ok", "inbound_count": 2})
+
+
+    def test_xui_preservation_manifest_detects_inbound_client_changes_and_ignores_usage_counters(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Path(temp_dir) / "x-ui.db"
+            with sqlite3.connect(database) as connection:
+                connection.execute("""
+                    CREATE TABLE inbounds (
+                        id INTEGER PRIMARY KEY, user_id INTEGER, up INTEGER, down INTEGER,
+                        total INTEGER, remark TEXT, enable INTEGER, expiry_time INTEGER,
+                        listen TEXT, port INTEGER, protocol TEXT, settings TEXT,
+                        stream_settings TEXT, tag TEXT, sniffing TEXT
+                    )
+                """)
+                connection.execute("""
+                    CREATE TABLE client_traffics (
+                        id INTEGER PRIMARY KEY, inbound_id INTEGER, enable INTEGER,
+                        email TEXT, up INTEGER, down INTEGER, expiry_time INTEGER, total INTEGER
+                    )
+                """)
+                connection.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
+                connection.executemany(
+                    "INSERT INTO settings(key, value) VALUES (?, ?)",
+                    [("webBasePath", "private-panel-route"), ("subPort", "2096"),
+                     ("xrayTemplateConfig", "{migrated-on-new-core}")],
+                )
+                connection.execute("""
+                    CREATE TABLE users (
+                        id INTEGER PRIMARY KEY, username TEXT, password TEXT, login_epoch INTEGER
+                    )
+                """)
+                connection.execute(
+                    "INSERT INTO users VALUES (?, ?, ?, ?)",
+                    (1, "admin-user", "hashed-password-not-plaintext", 12),
+                )
+                connection.execute("""
+                    CREATE TABLE inbound_client_ips (
+                        id INTEGER PRIMARY KEY, client_email TEXT, ips TEXT
+                    )
+                """)
+                connection.execute(
+                    "INSERT INTO inbound_client_ips VALUES (?, ?, ?)",
+                    (1, "client@example.invalid", json.dumps(["203.0.113.8"])),
+                )
+                connection.execute(
+                    "INSERT INTO inbounds VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (1, 0, 100, 200, 0, "inbound-one", 1, 0, "0.0.0.0", 443,
+                     "vless", json.dumps({"clients": [{"id": "secret-client-id", "email": "client@example.invalid"}]}),
+                     json.dumps({"network": "tcp"}), "tag-one", json.dumps({"enabled": False})),
+                )
+                connection.execute(
+                    "INSERT INTO client_traffics VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (1, 1, 1, "client@example.invalid", 100, 200, 0, 0),
+                )
+            baseline = operations.xui_data_preservation_manifest(database)
+            self.assertEqual(baseline["integrity"], "ok")
+            self.assertEqual(baseline["inbound_count"], 1)
+            self.assertEqual(baseline["inbound_client_peer_count"], 1)
+            self.assertEqual(baseline["client_traffic_count"], 1)
+            self.assertEqual(baseline["panel_user_count"], 1)
+            self.assertEqual(baseline["client_ip_record_count"], 1)
+            self.assertNotIn("admin-user", json.dumps(baseline))
+            self.assertNotIn("hashed-password-not-plaintext", json.dumps(baseline))
+            self.assertNotIn("203.0.113.8", json.dumps(baseline))
+            self.assertNotIn("secret-client-id", json.dumps(baseline))
+            self.assertNotIn("client@example.invalid", json.dumps(baseline))
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE client_traffics SET up=999, down=888")
+            after_usage_only = operations.xui_data_preservation_manifest(database)
+            self.assertEqual(after_usage_only, baseline)
+            with sqlite3.connect(database) as connection:
+                connection.execute(
+                    "UPDATE settings SET value='changed-xray-template' WHERE key='xrayTemplateConfig'"
+                )
+            after_xray_migration = operations.xui_data_preservation_manifest(database)
+            self.assertEqual(after_xray_migration, baseline)
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE settings SET value='8443' WHERE key='subPort'")
+            changed_panel_setting = operations.xui_data_preservation_manifest(database)
+            self.assertNotEqual(changed_panel_setting, baseline)
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE settings SET value='2096' WHERE key='subPort'")
+                connection.execute("UPDATE users SET password='different-hash' WHERE id=1")
+            changed_user_credential = operations.xui_data_preservation_manifest(database)
+            self.assertNotEqual(changed_user_credential, baseline)
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE users SET password='hashed-password-not-plaintext' WHERE id=1")
+                connection.execute("UPDATE inbound_client_ips SET ips='[]' WHERE id=1")
+            changed_client_ips = operations.xui_data_preservation_manifest(database)
+            self.assertNotEqual(changed_client_ips, baseline)
+            with sqlite3.connect(database) as connection:
+                connection.execute(
+                    "UPDATE inbound_client_ips SET ips=? WHERE id=1",
+                    (json.dumps(["203.0.113.8"]),),
+                )
+                connection.execute(
+                    "UPDATE inbounds SET settings=? WHERE id=1",
+                    (json.dumps({"clients": [{"id": "different-client-id", "email": "client@example.invalid"}]}),),
+                )
+            after_client_change = operations.xui_data_preservation_manifest(database)
+            self.assertNotEqual(after_client_change, baseline)
+
+
+    def test_existing_xui_geodata_preflight_checks_both_assets_before_update(self):
+        from unittest.mock import MagicMock
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        with patch("urllib.request.urlopen", return_value=response) as open_url:
+            operations.verify_iran_geodata_source_reachable()
+        self.assertEqual(open_url.call_count, 2)
+        self.assertIn("geoip.dat", open_url.call_args_list[0].args[0].full_url)
+        self.assertIn("geosite.dat", open_url.call_args_list[1].args[0].full_url)
+
+    def test_existing_xui_core_process_probe_detects_xray_worker_only(self):
+        with patch.object(
+            operations.subprocess, "run",
+            return_value=SimpleNamespace(returncode=0, stdout="PID COMMAND\\n12 /usr/local/x-ui/x-ui\\n13 /usr/local/x-ui/bin/xray-linux-amd64 run\\n"),
+        ) as run:
+            self.assertTrue(operations.existing_xui_core_process_running())
+            self.assertEqual(run.call_args.args[0][:3], ["docker", "top", "x-ui-panel"])
+        with patch.object(
+            operations.subprocess, "run",
+            return_value=SimpleNamespace(returncode=0, stdout="PID COMMAND\\n12 /usr/local/x-ui/x-ui\\n"),
+        ):
+            self.assertFalse(operations.existing_xui_core_process_running())
+
+
+    def test_xui_preservation_manifest_flags_v313_incompatible_transports(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Path(temp_dir) / "x-ui.db"
+            with sqlite3.connect(database) as connection:
+                connection.execute("""
+                    CREATE TABLE inbounds (
+                        id INTEGER PRIMARY KEY, remark TEXT, enable INTEGER, port INTEGER,
+                        protocol TEXT, settings TEXT, stream_settings TEXT
+                    )
+                """)
+                connection.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
+                connection.execute(
+                    "INSERT INTO inbounds VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (1, "test", 1, 443, "vless",
+                     json.dumps({"clients": [], "finalmask": {"network": [{"type": "xmc"}]}}),
+                     json.dumps({"network": "xdrive"})),
+                )
+            manifest = operations.xui_data_preservation_manifest(database)
+            self.assertEqual(manifest["xdrive_inbound_count"], 1)
+            self.assertEqual(manifest["xmc_mask_inbound_count"], 1)
+
+
+    def test_short_legacy_panel_path_is_accepted_without_weakening_new_install_validation(self):
+        with patch.object(operations, "EXISTING_AETHER_XRAY", True):
+            self.assertTrue(operations.valid_panel_base_path("short-path"))
+        with patch.object(operations, "EXISTING_AETHER_XRAY", False):
+            self.assertFalse(operations.valid_panel_base_path("short-path"))
+            self.assertTrue(operations.valid_panel_base_path("a" * 40))
+
 if __name__ == "__main__":
     unittest.main()

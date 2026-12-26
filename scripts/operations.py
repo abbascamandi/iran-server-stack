@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Safely inspect, back up, update, and roll back individual stack services.
 
-Only containers created by this repository's Compose project and mounted from this
-checkout's runtime directory are eligible for mutating operations.
+By default, mutations are limited to containers created by this repository's Compose
+project and mounted from this checkout. A separate, explicit temporary profile supports
+only the confirmed legacy Aether-Xray x-ui deployment at /opt/aether-xray.
 """
 from __future__ import annotations
 
@@ -32,6 +33,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT_NAME = "iran-server-stack"
 RUNTIME_DIR = ROOT / "runtime"
 BACKUP_DIR = ROOT / "backups"
+COMPOSE_PROJECT_DIRECTORY = ROOT
+COMPOSE_FILE_PATH: Path | None = None
+EXISTING_AETHER_XRAY = False
+EXISTING_AETHER_XRAY_PROJECT_DIRECTORY = Path("/opt/aether-xray")
+EXISTING_AETHER_XRAY_COMPOSE_FILE = EXISTING_AETHER_XRAY_PROJECT_DIRECTORY / "compose.yaml"
+EXISTING_AETHER_XRAY_DATA_DIRECTORY = EXISTING_AETHER_XRAY_PROJECT_DIRECTORY / "data"
+EXISTING_AETHER_XRAY_BACKUP_DIRECTORY = Path("/opt/aether-xui-backups/stack-operations")
+EXPECTED_XUI_SUBSCRIPTION_PORT: int | None = None
 CANDIDATE_FILE = ROOT / "versions.lock.candidate.json"
 BACKUP_SCHEMA = 1
 BACKUP_MIN_FREE_BYTES = 64 * 1024 * 1024
@@ -91,7 +100,55 @@ def required_mount_roots(service: str) -> list[Path]:
     return list(required_mount_mapping(service).keys())
 
 
-def env_file_for(service: str) -> Path:
+def _runtime_boundary() -> Path:
+    """Return the root used for safe snapshot-relative paths."""
+    return RUNTIME_DIR if EXISTING_AETHER_XRAY else ROOT
+
+
+def _runtime_relative(path: Path) -> str:
+    return path.relative_to(_runtime_boundary()).as_posix()
+
+
+def _runtime_path(relative: str) -> Path:
+    return _runtime_boundary() / Path(relative)
+
+
+def configure_existing_aether_xray_profile() -> None:
+    """Select the one confirmed existing production layout for a temporary x-ui update."""
+    global PROJECT_NAME, RUNTIME_DIR, BACKUP_DIR
+    global COMPOSE_PROJECT_DIRECTORY, COMPOSE_FILE_PATH, EXISTING_AETHER_XRAY
+
+    project_dir = EXISTING_AETHER_XRAY_PROJECT_DIRECTORY
+    compose_file = EXISTING_AETHER_XRAY_COMPOSE_FILE
+    data_dir = EXISTING_AETHER_XRAY_DATA_DIRECTORY
+    backup_dir = EXISTING_AETHER_XRAY_BACKUP_DIRECTORY
+
+    for path in (project_dir, compose_file, data_dir, backup_dir, backup_dir.parent):
+        if path.is_symlink():
+            raise OperationsError(f"Existing-install path must not be a symlink: {path}")
+    if not project_dir.is_dir() or not compose_file.is_file() or not data_dir.is_dir():
+        raise OperationsError("The confirmed /opt/aether-xray project, Compose file, or data directory is missing")
+    for name in ("3xui", "acme", "certs"):
+        path = data_dir / name
+        if path.is_symlink() or not path.is_dir():
+            raise OperationsError(f"Expected production data directory is missing or unsafe: {path}")
+    if project_dir.resolve() != project_dir or compose_file.resolve() != compose_file or data_dir.resolve() != data_dir:
+        raise OperationsError("Existing-install paths resolve through an unexpected symlink")
+
+    PROJECT_NAME = "aether-xray"
+    COMPOSE_PROJECT_DIRECTORY = project_dir
+    COMPOSE_FILE_PATH = compose_file
+    RUNTIME_DIR = data_dir
+    BACKUP_DIR = backup_dir
+    EXISTING_AETHER_XRAY = True
+
+
+def env_file_for(service: str) -> Path | None:
+    if service == "x-ui" and EXISTING_AETHER_XRAY:
+        env_file = COMPOSE_PROJECT_DIRECTORY / ".env"
+        if env_file.is_symlink():
+            raise OperationsError("The existing Compose .env file must not be a symlink")
+        return env_file if env_file.is_file() else None
     if service == "x-ui":
         stack.check_env_for_deploy()
         return stack.ENV_FILE
@@ -107,9 +164,23 @@ def env_file_for(service: str) -> Path:
     return stack.ENV_EXAMPLE
 
 
-def _compose_prefix(service: str, env_file: Path, override: Path | None = None) -> list[str]:
-    command = stack.compose_base(env_file)
-    command += ["--project-name", PROJECT_NAME]
+def _compose_prefix(service: str, env_file: Path | None, override: Path | None = None) -> list[str]:
+    if EXISTING_AETHER_XRAY:
+        if service != "x-ui" or COMPOSE_FILE_PATH is None:
+            raise OperationsError("The existing aether-xray profile supports only the x-ui service")
+        command = [
+            "docker", "compose",
+            "--project-directory", str(COMPOSE_PROJECT_DIRECTORY),
+            "--project-name", PROJECT_NAME,
+        ]
+        if env_file is not None:
+            command += ["--env-file", str(env_file)]
+        command += ["-f", str(COMPOSE_FILE_PATH)]
+    else:
+        if env_file is None:
+            raise OperationsError("A Compose env file is required for the managed stack")
+        command = stack.compose_base(env_file)
+        command += ["--project-name", PROJECT_NAME]
     if service == "x-ui":
         command += ["--profile", "panel"]
     if override is not None:
@@ -120,7 +191,7 @@ def _compose_prefix(service: str, env_file: Path, override: Path | None = None) 
 def run_compose(
     service: str,
     args: list[str],
-    env_file: Path,
+    env_file: Path | None,
     override: Path | None = None,
     *,
     check: bool = True,
@@ -128,12 +199,73 @@ def run_compose(
     command = _compose_prefix(service, env_file, override) + args
     print("$ " + " ".join(command))
     try:
-        result = subprocess.run(command, cwd=ROOT, check=False)
+        result = subprocess.run(
+            command,
+            cwd=COMPOSE_PROJECT_DIRECTORY if EXISTING_AETHER_XRAY else ROOT,
+            check=False,
+        )
     except FileNotFoundError as exc:
         raise OperationsError("Docker CLI not found") from exc
     if check and result.returncode != 0:
         raise OperationsError(f"Docker Compose command failed with exit code {result.returncode}")
     return result.returncode
+
+
+def verify_existing_aether_xray_compose_definition() -> None:
+    """Read-only validation that the confirmed Compose file still defines this exact panel."""
+    if not EXISTING_AETHER_XRAY or COMPOSE_FILE_PATH is None:
+        raise OperationsError("The existing aether-xray profile is not active")
+    env_file = env_file_for("x-ui")
+    command = _compose_prefix("x-ui", env_file) + ["config", "--format", "json"]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=COMPOSE_PROJECT_DIRECTORY,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except FileNotFoundError as exc:
+        raise OperationsError("Docker CLI not found while validating the existing Compose file") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise OperationsError("Timed out validating the existing Compose file") from exc
+    if result.returncode != 0:
+        raise OperationsError("The existing production Compose file could not be resolved; no service was changed")
+    try:
+        document = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise OperationsError("Docker Compose returned invalid resolved configuration") from exc
+
+    service = (document.get("services") or {}).get("x-ui")
+    if not isinstance(service, dict):
+        raise OperationsError("The existing Compose file does not define the expected x-ui service")
+    if service.get("container_name") != "x-ui-panel":
+        raise OperationsError("The existing Compose file does not preserve container name x-ui-panel")
+    if service.get("network_mode") != "host":
+        raise OperationsError("The existing Compose file does not preserve host networking")
+    if service.get("restart") != "unless-stopped":
+        raise OperationsError("The existing Compose file does not preserve the unless-stopped restart policy")
+
+    expected_mounts = {
+        (os.path.realpath(source), destination)
+        for source, destination in required_mount_mapping("x-ui").items()
+    }
+    configured_mounts = set()
+    volumes = service.get("volumes") or []
+    for volume in volumes:
+        if not isinstance(volume, dict) or volume.get("type") != "bind":
+            raise OperationsError("The existing Compose file contains an unexpected non-bind volume")
+        source = volume.get("source")
+        target = volume.get("target")
+        if not isinstance(source, str) or not isinstance(target, str):
+            raise OperationsError("The existing Compose file contains an invalid volume mapping")
+        source_path = Path(source)
+        if not source_path.is_absolute():
+            source_path = COMPOSE_PROJECT_DIRECTORY / source_path
+        configured_mounts.add((os.path.realpath(source_path), target))
+    if len(volumes) != len(expected_mounts) or configured_mounts != expected_mounts:
+        raise OperationsError("The existing Compose file does not preserve the three verified 3x-ui data mounts")
 
 
 def inspect_container(service: str) -> dict[str, Any]:
@@ -192,6 +324,16 @@ def validate_container_scope(service: str, container: dict[str, Any], *, require
         raise OperationsError(
             f"Refusing to operate on {service}: Compose service label does not match {service!r}"
         )
+    if EXISTING_AETHER_XRAY:
+        expected_labels = {
+            "com.docker.compose.project.working_dir": str(COMPOSE_PROJECT_DIRECTORY),
+            "com.docker.compose.project.config_files": str(COMPOSE_FILE_PATH),
+        }
+        for label, expected in expected_labels.items():
+            if labels.get(label) != expected:
+                raise OperationsError(
+                    f"Refusing to operate on x-ui: {label} does not match the confirmed production Compose file"
+                )
 
     actual_mounts = {
         (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
@@ -435,9 +577,27 @@ def _require_aether_egress(service: str) -> None:
 
 
 
-def _panel_env_value(key: str, default: str, env_file: Path | None = None) -> str:
+def _panel_env_value(
+    key: str,
+    default: str,
+    env_file: Path | None = None,
+    *,
+    container: dict[str, Any] | None = None,
+) -> str:
     """Read one panel setting without displaying the environment file or secret values."""
-    path = env_file or (stack.ENV_FILE if stack.ENV_FILE.is_file() else stack.ENV_EXAMPLE)
+    if EXISTING_AETHER_XRAY and container is not None:
+        configured = ((container.get("Config") or {}).get("Env") or [])
+        prefix = f"{key}="
+        for entry in configured:
+            if isinstance(entry, str) and entry.startswith(prefix):
+                return entry[len(prefix):].strip()
+
+    if env_file is not None:
+        path = env_file
+    elif EXISTING_AETHER_XRAY:
+        path = COMPOSE_PROJECT_DIRECTORY / ".env"
+    else:
+        path = stack.ENV_FILE if stack.ENV_FILE.is_file() else stack.ENV_EXAMPLE
     if not path.is_file():
         return default
     try:
@@ -468,11 +628,349 @@ def _panel_database_subscription_port(db_path: Path) -> str | None:
         return None
 
 
+def existing_xui_subscription_port() -> int:
+    """Read and validate the existing panel's subscription port from its SQLite database."""
+    value = _panel_database_subscription_port(RUNTIME_DIR / "3xui" / "x-ui.db")
+    try:
+        port = int(value) if value is not None else 0
+    except (TypeError, ValueError):
+        port = 0
+    if not 1 <= port <= 65535:
+        raise OperationsError("The existing panel database does not contain one valid subscription port")
+    return port
+
+
+def effective_xui_subscription_port(container: dict[str, Any]) -> int:
+    """Resolve the expected subscription listener without assuming a repo default on legacy installs."""
+    if EXISTING_AETHER_XRAY:
+        if EXPECTED_XUI_SUBSCRIPTION_PORT is not None:
+            return EXPECTED_XUI_SUBSCRIPTION_PORT
+        return existing_xui_subscription_port()
+    try:
+        return int(_panel_env_value("XUI_SUB_PORT", "18443", container=container))
+    except ValueError as exc:
+        raise OperationsError("The configured panel subscription port is invalid") from exc
+
+
+def existing_xui_web_base_path() -> str:
+    """Read the current private panel route from SQLite without printing it."""
+    import sqlite3
+    from urllib.parse import quote
+
+    db_path = RUNTIME_DIR / "3xui" / "x-ui.db"
+    if db_path.is_symlink() or not db_path.is_file():
+        raise OperationsError("The existing panel database is unavailable for the private-route health check")
+    uri = f"file:{quote(str(db_path))}?mode=ro"
+    try:
+        with sqlite3.connect(uri, uri=True, timeout=3) as connection:
+            rows = connection.execute(
+                "SELECT value FROM settings WHERE key = 'webBasePath' ORDER BY id"
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise OperationsError("Could not read the existing panel private-route setting") from exc
+    if len(rows) != 1 or not isinstance(rows[0][0], str):
+        raise OperationsError("The existing panel private-route setting is missing or ambiguous")
+    path = rows[0][0].strip().strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", path):
+        raise OperationsError("The existing panel private-route setting is not in the expected format")
+    return path
+
+
+def effective_xui_web_base_path(container: dict[str, Any]) -> str:
+    """Resolve the private route without assuming it is an environment variable in legacy installs."""
+    if EXISTING_AETHER_XRAY:
+        return existing_xui_web_base_path()
+    return _panel_env_value("XUI_INIT_WEB_BASE_PATH", "", container=container)
+
+
+def xui_data_preservation_manifest(db_path: Path) -> dict[str, Any]:
+    """Fingerprint stable inbound/client configuration without exposing credentials."""
+    import sqlite3
+    from urllib.parse import quote
+
+    if db_path.is_symlink() or not db_path.is_file():
+        raise OperationsError("The 3x-ui database is unavailable for the data-preservation check")
+    uri = f"file:{quote(str(db_path))}?mode=ro"
+    volatile_columns = {
+        "up", "down", "last_online", "last_online_time", "updated_at",
+        "updated_at_unix", "created_at", "last_seen",
+        "last_traffic_reset_time", "lasttrafficresettime", "login_epoch",
+    }
+    json_columns = {"settings", "stream_settings", "sniffing"}
+
+    def normalize(value: Any, column: str) -> Any:
+        if column in json_columns and isinstance(value, str) and value:
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise OperationsError(
+                    "An inbound JSON field could not be parsed for the data-preservation check"
+                ) from exc
+        if isinstance(value, bytes):
+            return {"__bytes_hex__": value.hex()}
+        return value
+
+    try:
+        with sqlite3.connect(uri, uri=True, timeout=5) as connection:
+            integrity = connection.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise OperationsError("SQLite integrity_check failed during the data-preservation check")
+
+            tables = {
+                row[0] for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "inbounds" not in tables:
+                raise OperationsError("The panel database has no inbounds table")
+            inbound_columns = [
+                row[1] for row in connection.execute("PRAGMA table_info(inbounds)").fetchall()
+            ]
+            required = {"id", "remark", "enable", "port", "protocol", "settings"}
+            if not required.issubset(inbound_columns):
+                raise OperationsError("The inbounds table is missing required identity/configuration fields")
+            stable_columns = [name for name in inbound_columns if name.lower() not in volatile_columns]
+            selected = ", ".join('"' + name.replace('"', '""') + '"' for name in stable_columns)
+            inbound_rows = connection.execute(
+                f"SELECT {selected} FROM inbounds ORDER BY id"
+            ).fetchall()
+
+            normalized_inbounds = []
+            client_count = 0
+            xdrive_inbound_count = 0
+            xmc_mask_inbound_count = 0
+
+            def contains_transport(value: Any, wanted: str) -> bool:
+                if isinstance(value, dict):
+                    for key, child in value.items():
+                        if str(key).lower() in {"network", "transport"} and isinstance(child, str):
+                            if child.lower() == wanted:
+                                return True
+                        if contains_transport(child, wanted):
+                            return True
+                elif isinstance(value, list):
+                    return any(contains_transport(child, wanted) for child in value)
+                return False
+
+            def contains_xmc_mask(value: Any) -> bool:
+                if isinstance(value, dict):
+                    if str(value.get("type", "")).lower() == "xmc":
+                        return True
+                    return any(contains_xmc_mask(child) for child in value.values())
+                if isinstance(value, list):
+                    return any(contains_xmc_mask(child) for child in value)
+                return False
+
+            for row in inbound_rows:
+                record = {
+                    name: normalize(value, name)
+                    for name, value in zip(stable_columns, row)
+                }
+                settings = record.get("settings")
+                if not isinstance(settings, dict):
+                    raise OperationsError("An inbound settings field is not a JSON object")
+                stream_settings = record.get("stream_settings")
+                if contains_transport(stream_settings, "xdrive") or contains_transport(settings, "xdrive"):
+                    xdrive_inbound_count += 1
+                if contains_xmc_mask(stream_settings) or contains_xmc_mask(settings):
+                    xmc_mask_inbound_count += 1
+                for collection in ("clients", "peers"):
+                    entries = settings.get(collection, [])
+                    if entries is None:
+                        entries = []
+                    if not isinstance(entries, list):
+                        raise OperationsError("An inbound client/peer collection has an unexpected format")
+                    client_count += len(entries)
+                normalized_inbounds.append(record)
+
+            traffic_rows = []
+            traffic_table = "client_traffics" if "client_traffics" in tables else None
+            if traffic_table:
+                traffic_columns = [
+                    row[1] for row in connection.execute(
+                        "PRAGMA table_info(client_traffics)"
+                    ).fetchall()
+                ]
+                traffic_stable = [
+                    name for name in traffic_columns
+                    if name.lower() not in volatile_columns
+                ]
+                if traffic_stable:
+                    traffic_selected = ", ".join(
+                        '"' + name.replace('"', '""') + '"' for name in traffic_stable
+                    )
+                    order_column = "id" if "id" in traffic_stable else traffic_stable[0]
+                    traffic_rows = connection.execute(
+                        f"SELECT {traffic_selected} FROM client_traffics "
+                        f'ORDER BY "{order_column.replace(chr(34), chr(34) * 2)}"'
+                    ).fetchall()
+            normalized_traffic = [
+                {
+                    name: normalize(value, name)
+                    for name, value in zip(traffic_stable, row)
+                }
+                for row in traffic_rows
+            ] if traffic_table else []
+
+            if "settings" not in tables:
+                raise OperationsError("The panel database has no global settings table")
+            settings_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(settings)").fetchall()
+            }
+            if not {"key", "value"}.issubset(settings_columns):
+                raise OperationsError("The panel settings table is missing key/value columns")
+            normalized_settings = []
+            for key, value in connection.execute(
+                "SELECT key, value FROM settings ORDER BY key"
+            ).fetchall():
+                setting_key = str(key)
+                lowered = setting_key.lower()
+                # The new Xray release intentionally migrates stored Xray config/version
+                # state, and sessions are transient across a panel restart.
+                if "xray" in lowered or "session" in lowered or "last" in lowered or "update" in lowered:
+                    continue
+                normalized_settings.append({
+                    "key": setting_key,
+                    "value": normalize(value, ""),
+                })
+
+            def stable_table_rows(table_name: str) -> list[dict[str, Any]]:
+                columns_info = connection.execute(
+                    f'PRAGMA table_info("{table_name}")'
+                ).fetchall()
+                columns = [row[1] for row in columns_info]
+                stable = [
+                    name for name in columns
+                    if name.lower() not in volatile_columns
+                ]
+                if not stable:
+                    return []
+                selected_columns = ", ".join(
+                    '"' + name.replace('"', '""') + '"' for name in stable
+                )
+                primary_key = [
+                    row[1] for row in sorted(columns_info, key=lambda item: item[5])
+                    if row[5] > 0 and row[1] in stable
+                ]
+                order_by = primary_key or stable
+                order_sql = ", ".join(
+                    '"' + name.replace('"', '""') + '"' for name in order_by
+                )
+                rows = connection.execute(
+                    f'SELECT {selected_columns} FROM "{table_name}" ORDER BY {order_sql}'
+                ).fetchall()
+                return [
+                    {
+                        name: normalize(value, name)
+                        for name, value in zip(stable, row)
+                    }
+                    for row in rows
+                ]
+
+            # The panel login table is mandatory: losing it would orphan the administrator account.
+            if "users" not in tables:
+                raise OperationsError("The panel database has no users table")
+            # Only hashes are retained; raw usernames, password hashes, emails, and IPs
+            # never appear in backup metadata or command output.
+            user_rows = stable_table_rows("users")
+            client_ip_table = "inbound_client_ips" if "inbound_client_ips" in tables else None
+            client_ip_rows = stable_table_rows(client_ip_table) if client_ip_table else []
+    except OperationsError:
+        raise
+    except sqlite3.Error as exc:
+        raise OperationsError("Could not read the panel database for the data-preservation check") from exc
+
+    def fingerprint(value: Any) -> str:
+        encoded = json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    return {
+        "integrity": "ok",
+        "inbound_count": len(normalized_inbounds),
+        "inbound_client_peer_count": client_count,
+        "xdrive_inbound_count": xdrive_inbound_count,
+        "xmc_mask_inbound_count": xmc_mask_inbound_count,
+        "inbounds_sha256": fingerprint(normalized_inbounds),
+        "client_traffic_table": traffic_table,
+        "client_traffic_count": len(normalized_traffic),
+        "client_traffic_sha256": fingerprint(normalized_traffic),
+        "panel_setting_count": len(normalized_settings),
+        "panel_settings_sha256": fingerprint(normalized_settings),
+        "panel_user_count": len(user_rows),
+        "panel_users_sha256": fingerprint(user_rows),
+        "client_ip_table": client_ip_table,
+        "client_ip_record_count": len(client_ip_rows),
+        "client_ip_sha256": fingerprint(client_ip_rows),
+    }
+
+
+def verify_xui_data_preservation(expected: dict[str, Any]) -> None:
+    """Fail closed when inbound/client records differ from the pre-upgrade baseline."""
+    actual = xui_data_preservation_manifest(RUNTIME_DIR / "3xui" / "x-ui.db")
+    if actual != expected:
+        raise OperationsError(
+            "Post-upgrade inbound/client data fingerprint differs from the pre-upgrade baseline"
+        )
+
+
+def verify_iran_geodata_source_reachable() -> None:
+    """Check both v3.13+ Iran geodata assets before any panel downtime."""
+    import urllib.error
+    import urllib.request
+
+    base = "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download"
+    for filename in ("geoip.dat", "geosite.dat"):
+        request = urllib.request.Request(
+            f"{base}/{filename}",
+            headers={"User-Agent": "iran-server-stack-xui-preflight"},
+            method="HEAD",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=12) as response:
+                if not 200 <= response.status < 400:
+                    raise OperationsError(
+                        "The required Iran GeoData source did not return a successful response"
+                    )
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise OperationsError(
+                "Cannot reach the new Iran GeoData source on GitHub; x-ui was not stopped"
+            ) from exc
+    print("Iran GeoData source: reachable (geoip.dat and geosite.dat)")
+
+
+def existing_xui_core_process_running() -> bool:
+    """Check that the Xray worker, not just the management panel, is running."""
+    try:
+        result = subprocess.run(
+            ["docker", "top", "x-ui-panel", "-eo", "args"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=12,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        raise OperationsError("Could not inspect the Xray core process inside x-ui-panel") from exc
+    if result.returncode != 0:
+        raise OperationsError("Could not inspect the Xray core process inside x-ui-panel")
+    return any(
+        re.search(r"(?:^|[\s/])xray(?:-linux-[A-Za-z0-9_.-]+)?(?:\s|$)", line, re.IGNORECASE)
+        for line in (result.stdout or "").splitlines()
+    )
+
+
+def valid_panel_base_path(value: str) -> bool:
+    """Keep strict new-install validation while supporting shorter legacy 3x-ui paths."""
+    minimum = 1 if EXISTING_AETHER_XRAY else 32
+    return bool(re.fullmatch(rf"[A-Za-z0-9_-]{{{minimum},128}}", value))
+
+
 def _panel_http_reachable(port: int, base_path: str, timeout: float = 3.0) -> bool:
     """Probe only the configured private panel route; never log its path or response."""
     import http.client
 
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", base_path):
+    if not valid_panel_base_path(base_path):
         return False
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
@@ -554,12 +1052,12 @@ def health_one(service: str) -> bool:
         return False
     if service == "x-ui":
         try:
-            panel_port = int(_panel_env_value("XUI_PORT", "2053"))
-            subscription_port = int(_panel_env_value("XUI_SUB_PORT", "18443"))
+            panel_port = int(_panel_env_value("XUI_PORT", "2053", container=container))
+            subscription_port = effective_xui_subscription_port(container)
             if not (1 <= panel_port <= 65535 and 1 <= subscription_port <= 65535):
                 raise ValueError
-            base_path = _panel_env_value("XUI_INIT_WEB_BASE_PATH", "")
-            if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", base_path):
+            base_path = effective_xui_web_base_path(container)
+            if not valid_panel_base_path(base_path):
                 raise OperationsError("private panel route is not configured safely")
         except (ValueError, OperationsError):
             print("x-ui: UNVERIFIED (panel health-check configuration is invalid or unavailable)")
@@ -567,6 +1065,8 @@ def health_one(service: str) -> bool:
         status, detail = panel_application_health(
             panel_port, subscription_port, RUNTIME_DIR / "3xui" / "x-ui.db", base_path
         )
+        if status == "HEALTHY" and EXISTING_AETHER_XRAY and not existing_xui_core_process_running():
+            status, detail = "UNHEALTHY", "Xray core process is not running"
         print(f"x-ui: {status}; {detail}")
         return status == "HEALTHY"
     port = _instance_host_port(service)
@@ -588,8 +1088,14 @@ def health_one(service: str) -> bool:
 
 
 def cmd_health(args: argparse.Namespace) -> int:
-    stack.render()
-    selected = [args.service] if args.service else service_names()
+    if EXISTING_AETHER_XRAY:
+        if args.service not in (None, "x-ui"):
+            raise OperationsError("The existing aether-xray profile supports health checks for x-ui only")
+        verify_existing_aether_xray_compose_definition()
+        selected = ["x-ui"]
+    else:
+        stack.render()
+        selected = [args.service] if args.service else service_names()
     results = [health_one(service) for service in selected]
     return 0 if all(results) else 1
 
@@ -609,7 +1115,7 @@ def _assert_no_symlinks(path: Path) -> None:
 
 
 def _relative_roots(service: str) -> list[str]:
-    return [path.relative_to(ROOT).as_posix() for path in service_roots(service)]
+    return [_runtime_relative(path) for path in service_roots(service)]
 
 
 def sha256_file(path: Path) -> str:
@@ -782,12 +1288,12 @@ def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
     required = set(required_mount_roots(service))
     for path in required:
         if not path.is_dir():
-            raise OperationsError(f"Required runtime directory is missing: {path.relative_to(ROOT)}")
+            raise OperationsError(f"Required runtime directory is missing: {_runtime_relative(path)}")
     for path in roots:
         _assert_no_symlinks(path)
         # Never follow a symlink in the runtime path's parent chain.
-        relative_parent = path.relative_to(ROOT).parent
-        cursor = ROOT
+        relative_parent = path.relative_to(_runtime_boundary()).parent
+        cursor = _runtime_boundary()
         for part in relative_parent.parts:
             cursor = cursor / part
             if cursor.is_symlink():
@@ -811,7 +1317,7 @@ def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
         with tarfile.open(temporary_archive, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
             for path in roots:
                 if path.exists():
-                    archive.add(path, arcname=path.relative_to(ROOT).as_posix(), recursive=True)
+                    archive.add(path, arcname=_runtime_relative(path), recursive=True)
         os.chmod(temporary_archive, 0o600)
         os.replace(temporary_archive, archive_path)
         os.chmod(archive_path, 0o600)
@@ -907,7 +1413,7 @@ def restore_snapshot(backup_id: str) -> dict[str, Any]:
     service = metadata["service"]
     expected_roots = set(_relative_roots(service))
     required_roots = {
-        path.relative_to(ROOT).as_posix()
+        _runtime_relative(path)
         for path in required_mount_roots(service)
     }
 
@@ -1028,9 +1534,9 @@ def restore_snapshot(backup_id: str) -> dict[str, Any]:
     # Check capacity before deleting any current runtime data. The existing roots
     # are counted as reclaimable space because extraction starts only after removal.
     expanded_bytes = sum(member.size for member in members if member.isfile())
-    current_bytes = estimate_snapshot_bytes([ROOT / relative for relative in expected_roots])
+    current_bytes = estimate_snapshot_bytes([_runtime_path(relative) for relative in expected_roots])
     try:
-        free_bytes = shutil.disk_usage(ROOT).free
+        free_bytes = shutil.disk_usage(_runtime_boundary()).free
     except OSError as exc:
         raise OperationsError("Could not determine free disk space for restore") from exc
     required_free = expanded_bytes + BACKUP_MIN_FREE_BYTES
@@ -1043,7 +1549,7 @@ def restore_snapshot(backup_id: str) -> dict[str, Any]:
 
     # Phase 2: Check runtime parent paths before removing existing data.
     for relative in expected_roots:
-        cursor = ROOT
+        cursor = _runtime_boundary()
         for part in Path(relative).parent.parts:
             cursor = cursor / part
             if cursor.is_symlink():
@@ -1053,14 +1559,14 @@ def restore_snapshot(backup_id: str) -> dict[str, Any]:
 
     # Phase 3: Only now is it safe to remove the previous runtime roots.
     for relative in expected_roots:
-        _safe_remove(ROOT / relative)
+        _safe_remove(_runtime_path(relative))
 
     # Phase 4: Extract the already validated archive.
     try:
         with tarfile.open(archive_path, mode="r:gz") as archive:
             for member in archive.getmembers():
                 relative = PurePosixPath(member.name.rstrip("/"))
-                destination = ROOT.joinpath(*relative.parts)
+                destination = _runtime_boundary().joinpath(*relative.parts)
 
                 if member.isdir():
                     destination.mkdir(
@@ -1337,15 +1843,18 @@ def _verify_started_xui() -> None:
         if not _container_running(container):
             raise OperationsError("x-ui-panel did not return to the running state")
         try:
-            panel_port = int(_panel_env_value("XUI_PORT", "2053"))
-            subscription_port = int(_panel_env_value("XUI_SUB_PORT", "18443"))
-            base_path = _panel_env_value("XUI_INIT_WEB_BASE_PATH", "")
+            panel_port = int(_panel_env_value("XUI_PORT", "2053", container=container))
+            subscription_port = effective_xui_subscription_port(container)
+            base_path = effective_xui_web_base_path(container)
             status, detail = panel_application_health(
                 panel_port, subscription_port, RUNTIME_DIR / "3xui" / "x-ui.db", base_path
             )
             if status == "HEALTHY":
-                return
-            last_detail = f"{status}: {detail}"
+                if not EXISTING_AETHER_XRAY or existing_xui_core_process_running():
+                    return
+                last_detail = "UNHEALTHY: Xray core process is not running"
+            else:
+                last_detail = f"{status}: {detail}"
         except (ValueError, OperationsError) as exc:
             last_detail = str(exc)
         time.sleep(2)
@@ -1664,7 +2173,13 @@ def cmd_update_aether(args: argparse.Namespace) -> int:
 
 def cmd_update_xui(args: argparse.Namespace) -> int:
     """Update the single 3x-ui service from a digest-pinned candidate with a paired rollback."""
-    stack.render()
+    global EXPECTED_XUI_SUBSCRIPTION_PORT
+    if EXISTING_AETHER_XRAY:
+        verify_existing_aether_xray_compose_definition()
+        EXPECTED_XUI_SUBSCRIPTION_PORT = existing_xui_subscription_port()
+        verify_iran_geodata_source_reachable()
+    else:
+        stack.render()
     service = "x-ui"
     new_image, new_version = candidate_image("x-ui")
     container = inspect_container(service)
@@ -1676,6 +2191,19 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
         raise OperationsError("Running 3x-ui image does not match the active lock; refusing an untracked upgrade")
     validate_image_for_service(service, previous_image)
     _verify_started_xui()
+    preservation_baseline = (
+        xui_data_preservation_manifest(RUNTIME_DIR / "3xui" / "x-ui.db")
+        if EXISTING_AETHER_XRAY else None
+    )
+    if EXISTING_AETHER_XRAY and new_version == "v3.13.0" and preservation_baseline is not None:
+        xdrive_count = int(preservation_baseline.get("xdrive_inbound_count", 0))
+        xmc_count = int(preservation_baseline.get("xmc_mask_inbound_count", 0))
+        if xdrive_count or xmc_count:
+            raise OperationsError(
+                "3x-ui v3.13.0 changes the XDRIVE/xmc wire format. "
+                f"Detected {xdrive_count} XDRIVE and {xmc_count} xmc inbound(s); "
+                "update affected clients/chained servers before upgrading. x-ui was not stopped."
+            )
     if new_image == previous_image:
         print(f"x-ui already uses candidate image {new_image}; no action taken")
         return 0
@@ -1697,6 +2225,9 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
         try:
             backup = create_snapshot(service, previous_image, "pre-update")
             backup["previous_lock"] = previous_lock
+            if EXISTING_AETHER_XRAY:
+                backup["expected_sub_port"] = EXPECTED_XUI_SUBSCRIPTION_PORT
+                backup["data_preservation"] = preservation_baseline
             write_metadata(BACKUP_DIR / f"{backup['backup_id']}.json", backup)
         except Exception:
             _start_with_image(service, previous_image, env_file)
@@ -1710,6 +2241,9 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
                 env_file, override,
             )
             _verify_started_xui()
+            if preservation_baseline is not None:
+                verify_xui_data_preservation(preservation_baseline)
+                backup["data_preservation_verified"] = True
         except Exception as update_error:
             print(f"3x-ui update failed: {update_error}", file=sys.stderr)
             # Keep the pre-update snapshot manually rollback-eligible if automatic
@@ -1721,6 +2255,8 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
             write_metadata(BACKUP_DIR / f"{backup_id}.json", backup)
             try:
                 safety_backup_id = _auto_rollback(service, backup_id, previous_image, env_file)
+                if preservation_baseline is not None:
+                    verify_xui_data_preservation(preservation_baseline)
                 backup["update_result"] = "auto-rolled-back"
                 backup["updated_image"] = new_image
                 backup["updated_version"] = new_version
@@ -1766,8 +2302,21 @@ def _write_lock_component(component: str, item: dict[str, Any]) -> None:
 
 
 def cmd_rollback(args: argparse.Namespace) -> int:
+    global EXPECTED_XUI_SUBSCRIPTION_PORT
+    if EXISTING_AETHER_XRAY:
+        verify_existing_aether_xray_compose_definition()
     metadata, metadata_path, _ = load_backup(args.backup_id)
     service = metadata["service"]
+    if EXISTING_AETHER_XRAY and service != "x-ui":
+        raise OperationsError("The existing aether-xray profile supports rollback of x-ui backups only")
+    if EXISTING_AETHER_XRAY:
+        try:
+            expected_port = int(metadata.get("expected_sub_port"))
+        except (TypeError, ValueError) as exc:
+            raise OperationsError("The update backup does not contain the original subscription port") from exc
+        if not 1 <= expected_port <= 65535:
+            raise OperationsError("The update backup contains an invalid original subscription port")
+        EXPECTED_XUI_SUBSCRIPTION_PORT = expected_port
     if service != "x-ui" and not service.startswith("aether-"):
         raise OperationsError("This backup does not belong to a supported update service")
     if metadata.get("reason") != "pre-update" or not metadata.get("updated_image"):
@@ -1807,6 +2356,11 @@ def cmd_rollback(args: argparse.Namespace) -> int:
         restore_snapshot(args.backup_id)
         _start_with_image(service, previous_image, env_file)
         _verify_started_service(service)
+        if EXISTING_AETHER_XRAY:
+            expected_manifest = metadata.get("data_preservation")
+            if not isinstance(expected_manifest, dict):
+                raise OperationsError("Update backup does not contain the pre-upgrade inbound/client fingerprint")
+            verify_xui_data_preservation(expected_manifest)
         if component == "x-ui" and active_image == metadata["updated_image"]:
             _write_lock_component(component, previous_lock)
     except Exception as rollback_error:
@@ -2062,6 +2616,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("health", help="Read-only container, TCP listener, and SOCKS5 egress checks")
     p.add_argument("service", nargs="?", choices=service_names())
+    p.add_argument(
+        "--existing-aether-xray",
+        action="store_true",
+        help="Target only the verified existing x-ui service in /opt/aether-xray",
+    )
     p.set_defaults(func=cmd_health)
 
     p = sub.add_parser("backup", help="Stop one service briefly and create a private runtime snapshot")
@@ -2070,10 +2629,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_backup)
 
     p = sub.add_parser("backup-list", help="List backups and verify their metadata/checksums")
+    p.add_argument("--existing-aether-xray", action="store_true", help="Use the external backup directory for the existing panel")
     p.set_defaults(func=cmd_backup_list)
 
     p = sub.add_parser("backup-verify", help="Verify one backup or every known backup")
     p.add_argument("backup_id", nargs="?")
+    p.add_argument("--existing-aether-xray", action="store_true", help="Use the external backup directory for the existing panel")
     p.set_defaults(func=cmd_backup_verify)
 
     p = sub.add_parser("backup-prune", help="Preview or explicitly prune old manual backups")
@@ -2094,11 +2655,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("update-x-ui", help="Update 3x-ui from versions.lock.candidate.json with snapshot and rollback")
     p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
+    p.add_argument(
+        "--existing-aether-xray",
+        action="store_true",
+        help="Use the confirmed /opt/aether-xray Compose project and external data paths for this x-ui update",
+    )
     p.set_defaults(func=cmd_update_xui)
 
     p = sub.add_parser("rollback", help="Restore the snapshot and image from a previous service update")
     p.add_argument("backup_id")
     p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
+    p.add_argument(
+        "--existing-aether-xray",
+        action="store_true",
+        help="Restore an x-ui update snapshot into the confirmed /opt/aether-xray data paths",
+    )
     p.set_defaults(func=cmd_rollback)
 
     p = sub.add_parser(
@@ -2114,6 +2685,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     try:
         args = build_parser().parse_args()
+        if getattr(args, "existing_aether_xray", False):
+            if args.command not in {"health", "update-x-ui", "rollback", "backup-list", "backup-verify"}:
+                raise OperationsError("--existing-aether-xray is available only for x-ui health, update, rollback, and backup inspection")
+            configure_existing_aether_xray_profile()
         return args.func(args)
     except (OperationsError, stack.StackError, OSError, tarfile.TarError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

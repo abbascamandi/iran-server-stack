@@ -182,8 +182,29 @@ def verify_aether_instances_deployed(candidate_image: str) -> None:
             raise ReleaseError(f"{service} TCP listener 127.0.0.1:{port} is not reachable") from exc
 
 
-def verify_xui_deployed(candidate_image: str) -> None:
-    """Require the host-network panel from this checkout to run and pass read-only health."""
+def verify_xui_deployed(candidate_image: str, *, existing_aether_xray: bool = False) -> None:
+    """Require the host-network panel to run and pass read-only health."""
+    if existing_aether_xray:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        try:
+            import operations
+            operations.configure_existing_aether_xray_profile()
+            operations.verify_existing_aether_xray_compose_definition()
+            container = operations.inspect_container("x-ui")
+            if (container.get("Config") or {}).get("Image") != candidate_image:
+                raise ReleaseError("x-ui-panel is not running the candidate image")
+            if not (container.get("State") or {}).get("Running"):
+                raise ReleaseError("x-ui-panel is not running")
+            if not operations.health_one("x-ui"):
+                raise ReleaseError("x-ui-panel did not pass its read-only health check")
+        except ReleaseError:
+            raise
+        except Exception as exc:
+            raise ReleaseError(f"Could not verify the existing aether-xray panel deployment: {exc}") from exc
+        return
+
     try:
         result = subprocess.run(
             ["docker", "inspect", "x-ui-panel"],
@@ -236,10 +257,12 @@ def verify_xui_deployed(candidate_image: str) -> None:
         detail = (health.stdout or health.stderr or "health check failed").strip()
         raise ReleaseError(f"x-ui-panel did not pass its read-only health check: {detail[-500:]}")
 
-def promote_candidate(component: str) -> None:
+def promote_candidate(component: str, *, existing_aether_xray: bool = False) -> None:
     """Promote one reviewed candidate into the active lockfile; never deploy."""
     if component not in {"aether", "x-ui"}:
         raise ReleaseError(f"Unsupported component for promotion: {component}")
+    if existing_aether_xray and component != "x-ui":
+        raise ReleaseError("--existing-aether-xray is valid only when promoting x-ui")
     candidate = read_json(CANDIDATE_FILE)
     current = read_json(LOCK_FILE)
     candidate_item = (candidate.get("components") or {}).get(component)
@@ -272,6 +295,8 @@ def promote_candidate(component: str) -> None:
 
     if component == "aether":
         verify_aether_instances_deployed(expected_image)
+    elif existing_aether_xray:
+        verify_xui_deployed(expected_image, existing_aether_xray=True)
     else:
         verify_xui_deployed(expected_image)
     phrase = f"PROMOTE {component}"
@@ -309,15 +334,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Check upstream stable releases and stage digest-pinned image locks")
     parser.add_argument("command", choices=("check", "stage", "promote"))
     parser.add_argument("component", nargs="?", choices=("aether", "x-ui"))
+    parser.add_argument(
+        "--existing-aether-xray",
+        action="store_true",
+        help="Verify the confirmed /opt/aether-xray panel before promoting the x-ui lock",
+    )
     args = parser.parse_args()
     try:
         if args.command == "promote":
             if not args.component:
                 raise ReleaseError("promote requires the component: aether")
-            promote_candidate(args.component)
+            promote_candidate(args.component, existing_aether_xray=args.existing_aether_xray)
             return 0
         if args.component:
             raise ReleaseError("component is only valid with the promote command")
+        if args.existing_aether_xray:
+            raise ReleaseError("--existing-aether-xray is valid only with: promote x-ui")
         candidate = collect()
         if args.command == "stage":
             CANDIDATE_FILE.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")

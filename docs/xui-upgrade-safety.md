@@ -186,6 +186,39 @@ exact pre-update image; restoring an old database under a newer image is not a
 supported rollback procedure. The CI tests use synthetic records and temporary
 runtime directories only; they do not read or change production data.
 
+## Temporary upgrade of the existing Aether-Xray deployment
+
+The temporary `--existing-aether-xray` profile exists only for the confirmed production layout:
+
+- Compose project: `aether-xray`
+- Project directory: `/opt/aether-xray`
+- Compose file: `/opt/aether-xray/compose.yaml`
+- Service/container: `x-ui` / `x-ui-panel`
+- Persistent mounts: `data/3xui`, `data/acme`, and `data/certs`
+- Network and restart policy: host networking and `unless-stopped`
+
+Before health checks, update, or rollback, the profile resolves the original Compose file and requires the service definition to retain the same container name, host network, restart policy, and exactly those three bind mounts. It also checks the running container's Compose project/service/working-directory/config-file labels and live mount destinations. A mismatch fails before the updater stops the panel. Compose commands explicitly use the original project name, project directory, and file; the update runs only `x-ui`, with `--no-deps`, and does not rename or migrate the project.
+
+For the v3.13.0 release, the update path performs an additional pre-downtime reachability check for both Iran GeoData assets at `FDeghy/Iran-v2ray-rules`. The release no longer bundles the Iran/Russia GeoData files inside its Docker image; when a config references them, the core downloads them on first use. After startup the legacy health check also confirms that an Xray worker process is running, not merely that the web panel and subscription listeners respond.
+
+The updater fingerprints stable inbound configuration, embedded clients/peers, stable client-traffic identity/configuration fields, the panel login account table, optional client IP restrictions, and stable global panel settings before stopping the panel. Usage counters and session fields are excluded; Xray template/version settings intentionally migrated by the release are excluded from the global-settings fingerprint. The post-start database must pass SQLite integrity checking and match the pre-upgrade fingerprint. A mismatch enters the existing automatic rollback path. The private metadata stores hashes and counts only, never usernames, password hashes, emails, IP addresses, UUIDs, passwords, or raw inbound/client settings.
+
+For v3.13.0, Xray-core changes the wire format used by XDRIVE transport and the `xmc` mask; older clients and chained servers using either are incompatible until updated together. The legacy preflight detects these features in inbound settings and refuses to stop the panel when they are present. JSON subscriptions that contain Trojan or Shadowsocks entries now use a flat format; clients consuming those JSON subscriptions require Xray-core 25.10.15 or newer. Review the [official v3.13.0 release notes](https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.0) before deployment.
+
+Snapshots use paths relative to the external data directory and are stored outside the checkout at `/opt/aether-xui-backups/stack-operations/`. Restore maps only the verified snapshot roots back to the external data directory. The profile obtains the original `subPort` and private `webBasePath` from the existing SQLite settings instead of assuming the new-install defaults. The original subscription port is recorded in the update metadata and reused during rollback health verification.
+
+Use:
+
+- `python3 scripts/releases.py stage`
+- `sudo python3 scripts/operations.py health x-ui --existing-aether-xray`
+- `sudo python3 scripts/operations.py update-x-ui --existing-aether-xray`
+- `sudo python3 scripts/operations.py backup-list --existing-aether-xray`
+- `sudo python3 scripts/operations.py backup-verify BACKUP_ID --existing-aether-xray`
+- `sudo python3 scripts/operations.py rollback BACKUP_ID --existing-aether-xray`
+- `python3 scripts/releases.py promote x-ui --existing-aether-xray` only after validation
+
+The profile is intentionally limited to this one x-ui deployment. It does not support updating or rolling back the Aether services and does not modify the normal clean-install mode. CI exercises the external-path mapping, exact Compose identity/mount checks, SQLite-based port/private-route lookup, and promotion flag with synthetic data; it does not connect to or modify production.
+
 ## Upstream migration review
 
 The v3.13.0 release includes automatic rewrites for stored Xray outbound

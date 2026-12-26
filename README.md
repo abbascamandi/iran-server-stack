@@ -177,7 +177,7 @@ python3 scripts/releases.py stage
 
 ### سلامت، پشتیبان‌گیری و ارتقای کنترل‌شده
 
-این فرمان‌ها را فقط روی نمونه‌ای از مخزن اجرا کن که با همین checkout و مسیرهای `runtime/` ساخته شده باشد. ابزار پیش از هر عملیات تغییردهنده، برچسب‌های Compose و مسیر volumeهای کانتینر را بررسی می‌کند؛ کانتینر متعلق به `/opt/aether-xray` یا هر پروژهٔ دیگری باید رد شود.
+فرمان‌های عمومی این بخش برای نمونه‌ای هستند که با همین checkout و مسیرهای `runtime/` ساخته شده باشد. ابزار پیش از هر عملیات تغییردهنده، برچسب‌های Compose و مسیر volumeهای کانتینر را بررسی می‌کند. نصب قدیمی `/opt/aether-xray` فقط از مسیر موقت و صریحی که در بخش بعدی مستند شده است پشتیبانی می‌شود.
 
 ```bash
 # بررسی فقط‌خواندنی؛ برای Aether آزمون HTTPS واقعی از مسیر SOCKS5 را هم اجرا می‌کند
@@ -258,8 +258,53 @@ sudo python3 scripts/operations.py rollback-release BACKUP_ID_H2 BACKUP_ID_PSIPH
 
 در خروجی `health`، پنل 3x-ui با بررسی مالکیت کانتینر و mountها، وضعیت اجرا، دسترسی TCP به پورت مدیریت و اشتراک، مقدار `subPort` در SQLite با اتصال فقط‌خواندنی، و پاسخ HTTP مسیر اختصاصی پنل ارزیابی می‌شود. وضعیت‌ها `HEALTHY`، `DEGRADED`، `DOWN` و `UNVERIFIED` هستند. مسیر خصوصی پنل، محتوای دیتابیس و مقادیر محرمانه در خروجی چاپ نمی‌شوند. اگر پروفایل اختیاری پنل deploy نشده باشد، نتیجه `UNVERIFIED` است و به‌تنهایی فرمان health را ناموفق نمی‌کند. این بررسی هیچ تغییری در کانتینر، دیتابیس، پورت یا فایل‌های runtime ایجاد نمی‌کند.
 
-**ارتقای 3x-ui همچنان غیرفعال است.** CI اکنون یک مسیر مشخص از v3.11.0 به v3.12.0 را روی runner موقت، با دیتابیس و دادهٔ ساختگی، آزمایش می‌کند. این آزمون snapshot دیتابیس، وضعیت ACME و گواهی‌ها، شروع نسخهٔ جدید، listenerهای مدیریت و اشتراک و بازگشت به image و دیتابیس قبلی را بررسی می‌کند. آزمون جداگانهٔ runtime نیز مسیر HTTP خصوصی پنل را می‌سنجد. این پوشش به‌معنای تضمین همهٔ نسخه‌ها یا همهٔ دیتابیس‌های واقعی نیست؛ تا تکمیل ماتریس نسخه‌ها و آزمون‌های خطا، فرمان‌های `update-x-ui` و `promote x-ui` ارائه نمی‌شوند. جزئیات و محدودیت‌ها در `docs/xui-upgrade-safety.md` آمده است.
+**محدودیت ارتقای 3x-ui:** CI چرخهٔ ارتقا، snapshot، health check و rollback را با دادهٔ ساختگی آزمایش می‌کند؛ این آزمون تضمین همهٔ نسخه‌ها یا دیتابیس‌های واقعی نیست. فرمان‌های ارتقا برای نصب مدیریت‌شدهٔ خود مخزن و نیز یک profile موقت و محدود برای نصب تأییدشدهٔ `/opt/aether-xray` ارائه شده‌اند. profile موقت قبل از downtime مالکیت Compose، مسیرها، GeoData، سازگاری‌های مهم و fingerprint داده‌های واقعی را بررسی می‌کند. جزئیات و محدودیت‌ها در `docs/xui-upgrade-safety.md` آمده است.
 
+
+
+### ارتقای موقت نصب عملیاتی قدیمی `/opt/aether-xray`
+
+این مسیر فقط برای ارتقای پنل موجود در سرور فعلی طراحی شده است؛ نصب را به `iran-server-stack` مهاجرت نمی‌دهد و Compose project را تغییر نام نمی‌دهد. فرمان‌ها فقط سرویس `x-ui` را در project با نام `aether-xray` و فایل `/opt/aether-xray/compose.yaml` هدف می‌گیرند. پیش از هر تغییر، مسیر فایل Compose، برچسب‌های مالکیت کانتینر، شبکهٔ host، سیاست restart و سه mount واقعی بررسی می‌شوند. هر عدم تطابقی باعث توقف عملیات پیش از توقف پنل می‌شود.
+
+ابتدا candidate را بساز و سلامت نصب موجود را فقط‌خواندنی بررسی کن:
+
+```bash
+python3 scripts/releases.py stage
+sudo python3 scripts/operations.py health x-ui --existing-aether-xray
+```
+
+برای `v3.13.0` ابتدا توجه کن که Xray-core قالب wire مربوط به XDRIVE و ماسک `xmc` را تغییر داده و کلاینت‌ها/سرورهای زنجیره‌ای قدیمی با نمونهٔ جدید سازگار نیستند. ابزار در صورت یافتن این موارد در inboundهای ذخیره‌شده، پیش از توقف پنل ارتقا را متوقف می‌کند. همچنین کلاینت‌های JSON subscription برای Trojan و Shadowsocks باید Xray-core نسخهٔ `25.10.15` یا جدیدتر داشته باشند. منبع GeoData ایران از `FDeghy/Iran-v2ray-rules` دریافت می‌شود و دسترسی سرور به GitHub پیش از توقف پنل بررسی خواهد شد.
+
+پس از بررسی نسخهٔ candidate و سازگاری‌های release note، ارتقا را آغاز کن:
+
+```bash
+sudo python3 scripts/operations.py update-x-ui --existing-aether-xray
+```
+
+این مسیر image کاندید را پیش از downtime pull می‌کند، سپس فقط `x-ui` را متوقف می‌کند، سه مسیر واقعی `/opt/aether-xray/data/{3xui,acme,certs}` را در `/opt/aether-xui-backups/stack-operations/` snapshot می‌گیرد و فقط همان سرویس را با همان Compose file و همان project دوباره می‌سازد. Aether و سایر سرویس‌ها هدف عملیات نیستند. پورت اشتراک و مسیر خصوصی پنل از SQLite موجود خوانده می‌شوند؛ defaultهای نصب جدید روی نصب قدیمی اعمال نمی‌شوند.
+
+شناسهٔ snapshot چاپ‌شده را نگه دار. پس از ارتقا می‌توانی backupهای ساخته‌شده را فهرست و بررسی کنی:
+
+```bash
+sudo python3 scripts/operations.py backup-list --existing-aether-xray
+sudo python3 scripts/operations.py backup-verify BACKUP_ID --existing-aether-xray
+```
+
+Rollback دستی، image و snapshot هم‌نسخهٔ پیش از ارتقا را با هم برمی‌گرداند:
+
+```bash
+sudo python3 scripts/operations.py rollback BACKUP_ID --existing-aether-xray
+```
+
+در حالت legacy، ابزار پیش از توقف پنل fingerprint محرمانه‌زدایی‌شده‌ای از inboundها، clients/peers، رکوردهای client traffic، حساب ورود مدیر پنل، محدودیت‌های IP (در صورت وجود) و تنظیمات پایدار پنل می‌گیرد. پس از راه‌اندازی نسخهٔ جدید، SQLite، سلامت پردازش Xray و همان fingerprint بررسی می‌شوند؛ اختلاف باعث rollback خودکار می‌شود. فقط hash و شمارنده ذخیره می‌شوند؛ اطلاعات خام کاربران و اعتبارنامه‌ها ذخیره یا چاپ نمی‌شوند. موارد Xray که طبق release note عمداً مهاجرت می‌کنند و sessionهای موقت از fingerprint کنار گذاشته شده‌اند.
+
+پس از بررسی inboundها، حساب‌ها، اشتراک‌ها، GeoData و عملکرد واقعی، lock نسخه را جداگانه promote کن:
+
+```bash
+python3 scripts/releases.py promote x-ui --existing-aether-xray
+```
+
+این profile عمداً فقط برای همین نصب شناخته‌شده است؛ از آن برای نمونه‌های دیگر یا Aether استفاده نکن. بکاپ مستقل دستی که پیش‌تر در `/opt/aether-xui-backups/` ساخته‌ای را تا پایان راستی‌آزمایی نگه دار.
 
 ## مرز داده‌های محرمانه
 

@@ -1,5 +1,5 @@
-
 import importlib.util
+import tarfile
 import json
 import sys
 import tempfile
@@ -7,379 +7,1801 @@ import unittest
 import io
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
-release_spec = importlib.util.spec_from_file_location("releases", SCRIPTS / "releases.py")
-releases = importlib.util.module_from_spec(release_spec)
-assert release_spec.loader is not None
-release_spec.loader.exec_module(releases)
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+ops_spec = importlib.util.spec_from_file_location("operations", SCRIPTS / "operations.py")
+operations = importlib.util.module_from_spec(ops_spec)
+assert ops_spec.loader is not None
+ops_spec.loader.exec_module(operations)
 
 
-class ReleaseTests(unittest.TestCase):
-    def test_promote_updates_only_aether_lock_component(self):
+class OperationsTests(unittest.TestCase):
+    def test_container_scope_requires_project_service_and_expected_mount(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+            "State": {"Running": True},
+            "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+        }
+        operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_rejects_unrelated_project(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": "aether-xray",
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Source": str(expected), "Destination": "/data"}],
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_rejects_public_aether_port_binding(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1819"}]}},
+            "State": {"Running": True},
+            "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1819"}]}},
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_rejects_wrong_runtime_mount(self):
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": "/opt/aether-xray/data/aether/h2", "Destination": "/data"}],
+            "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_accepts_stopped_container_from_host_config_bindings(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+            "State": {"Running": False, "Status": "exited"},
+            "NetworkSettings": {"Ports": {"1819/tcp": None}},
+        }
+        operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_rejects_stopped_container_with_public_host_config_binding(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1819"}]}},
+            "State": {"Running": False, "Status": "exited"},
+            "NetworkSettings": {"Ports": {"1819/tcp": None}},
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("aether-h2", container)
+
+    def test_container_scope_rejects_runtime_binding_drift_while_running(self):
+        expected = operations.required_mount_roots("aether-h2")[0]
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "aether-h2",
+                }
+            },
+            "Mounts": [{"Type": "bind", "Source": str(expected), "Destination": "/data"}],
+            "HostConfig": {"PortBindings": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
+            "State": {"Running": True},
+            "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1819"}]}},
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("aether-h2", container)
+
+    def test_snapshot_restores_aether_data_and_private_env(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            lock_path = root / "versions.lock.json"
-            candidate_path = root / "versions.lock.candidate.json"
-            repository = "ghcr.io/cluvexstudio/aether"
-            digest = "sha256:" + "d" * 64
-            lock = {
-                "schema": 1,
-                "components": {
-                    "aether": {
-                        "repository": repository,
-                        "version": "v1",
-                        "digest": "sha256:" + "a" * 64,
-                        "image": repository + "@sha256:" + "a" * 64,
-                        "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1",
-                    },
-                    "x-ui": {"version": "v3", "image": "keep-this"},
-                },
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            env_dir = runtime / "env"
+            data.mkdir(parents=True)
+            env_dir.mkdir(parents=True)
+            (data / "identity.dat").write_text("original-state", encoding="utf-8")
+            (env_dir / "h2.env").write_text("AETHER_MASQUE_SNI=private-value\n", encoding="utf-8")
+            backups = root / "backups"
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(operations, "BACKUP_DIR", backups):
+                metadata = operations.create_snapshot(
+                    "aether-h2",
+                    "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64,
+                    "unit-test",
+                )
+                (data / "identity.dat").write_text("changed-state", encoding="utf-8")
+                (env_dir / "h2.env").unlink()
+                operations.restore_snapshot(metadata["backup_id"])
+                self.assertEqual((data / "identity.dat").read_text(encoding="utf-8"), "original-state")
+                self.assertEqual(
+                    (env_dir / "h2.env").read_text(encoding="utf-8"),
+                    "AETHER_MASQUE_SNI=private-value\n",
+                )
+                self.assertEqual((backups / f"{metadata['backup_id']}.tar.gz").stat().st_mode & 0o777, 0o600)
+
+    def test_panel_snapshot_covers_database_acme_and_certificates(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            content = {
+                runtime / "3xui" / "db.sqlite": "database-state",
+                runtime / "acme" / "account.conf": "acme-state",
+                runtime / "certs" / "panel.crt": "certificate-state",
             }
-            candidate = {
+            for path, value in content.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(value, encoding="utf-8")
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(operations, "BACKUP_DIR", root / "backups"):
+                metadata = operations.create_snapshot(
+                    "x-ui",
+                    "ghcr.io/mhsanaei/3x-ui@sha256:" + "f" * 64,
+                    "unit-test",
+                )
+                for path in content:
+                    path.write_text("changed", encoding="utf-8")
+                operations.restore_snapshot(metadata["backup_id"])
+                for path, expected in content.items():
+                    self.assertEqual(path.read_text(encoding="utf-8"), expected)
+
+    def test_restore_rejects_archive_missing_required_root_without_deleting_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            existing_file = data / "identity.dat"
+            existing_file.write_text("preserve-this-data", encoding="utf-8")
+
+            archive_path = root / "incomplete.tar.gz"
+            with operations.tarfile.open(archive_path, "w:gz"):
+                pass
+
+            metadata = {"service": "aether-h2"}
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(
+                     operations,
+                     "load_backup",
+                     return_value=(metadata, root / "metadata.json", archive_path),
+                 ):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Required directory missing",
+                ):
+                    operations.restore_snapshot("test-backup")
+
+            self.assertEqual(
+                existing_file.read_text(encoding="utf-8"),
+                "preserve-this-data",
+            )
+
+    def test_restore_rejects_unsafe_archive_path_without_deleting_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            existing_file = data / "identity.dat"
+            existing_file.write_text("preserve-this-data", encoding="utf-8")
+
+            archive_path = root / "unsafe.tar.gz"
+            with operations.tarfile.open(archive_path, "w:gz") as archive:
+                member = operations.tarfile.TarInfo("../outside")
+                member.type = operations.tarfile.DIRTYPE
+                archive.addfile(member)
+
+            metadata = {"service": "aether-h2"}
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(
+                     operations,
+                     "load_backup",
+                     return_value=(metadata, root / "metadata.json", archive_path),
+                 ):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Unsafe path",
+                ):
+                    operations.restore_snapshot("test-backup")
+
+            self.assertEqual(
+                existing_file.read_text(encoding="utf-8"),
+                "preserve-this-data",
+            )
+
+    def test_restore_rejects_file_directory_conflict_without_deleting_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+
+            existing_file = data / "identity.dat"
+            existing_file.write_text("preserve-this-data", encoding="utf-8")
+
+            archive_path = root / "conflict.tar.gz"
+            with operations.tarfile.open(archive_path, "w:gz") as archive:
+                required_root = operations.tarfile.TarInfo(
+                    "runtime/aether/h2/"
+                )
+                required_root.type = operations.tarfile.DIRTYPE
+                archive.addfile(required_root)
+
+                parent_file = operations.tarfile.TarInfo(
+                    "runtime/aether/h2/cache"
+                )
+                parent_file.size = 4
+                archive.addfile(parent_file, io.BytesIO(b"data"))
+
+                child_file = operations.tarfile.TarInfo(
+                    "runtime/aether/h2/cache/item"
+                )
+                child_file.size = 4
+                archive.addfile(child_file, io.BytesIO(b"data"))
+
+            metadata = {"service": "aether-h2"}
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(
+                     operations,
+                     "load_backup",
+                     return_value=(metadata, root / "metadata.json", archive_path),
+                 ):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "File/directory conflict",
+                ):
+                    operations.restore_snapshot("test-backup")
+
+            self.assertEqual(
+                existing_file.read_text(encoding="utf-8"),
+                "preserve-this-data",
+            )
+
+    def test_restore_rejects_truncated_file_without_deleting_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+
+            existing_file = data / "identity.dat"
+            existing_file.write_text("preserve-this-data", encoding="utf-8")
+
+            archive_path = root / "valid.tar.gz"
+
+            with operations.tarfile.open(archive_path, "w:gz") as archive:
+                required_root = operations.tarfile.TarInfo(
+                    "runtime/aether/h2/"
+                )
+                required_root.type = operations.tarfile.DIRTYPE
+                archive.addfile(required_root)
+
+                member = operations.tarfile.TarInfo(
+                    "runtime/aether/h2/identity.dat"
+                )
+                member.size = 10
+                archive.addfile(member, io.BytesIO(b"0123456789"))
+
+            metadata = {"service": "aether-h2"}
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(
+                     operations,
+                     "load_backup",
+                     return_value=(metadata, root / "metadata.json", archive_path),
+                 ), \
+                 patch.object(
+                     operations.tarfile.TarFile,
+                     "extractfile",
+                     return_value=io.BytesIO(b"short"),
+                 ):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Incomplete file",
+                ):
+                    operations.restore_snapshot("test-backup")
+
+            self.assertEqual(
+                existing_file.read_text(encoding="utf-8"),
+                "preserve-this-data",
+            )
+
+    def test_cmd_restore_recovers_safety_snapshot_after_restore_failure(self):
+        image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
+        backup_id = "20261215T010101Z-aether-h2-1234abcd"
+        metadata = {
+            "backup_id": backup_id,
+            "service": "aether-h2",
+            "reason": "manual-backup",
+            "image": image,
+        }
+        running = {
+            "Config": {"Image": image},
+            "State": {"Running": True},
+        }
+        stopped = {"State": {"Running": False}}
+        env_file = Path("/tmp/.env")
+
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("metadata.json"), Path("backup.tar.gz")),
+        ), patch.object(
+            operations, "inspect_container",
+            side_effect=[running, running],
+        ), patch.object(
+            operations, "inspect_container_optional",
+            return_value=stopped,
+        ), patch.object(
+            operations, "env_file_for",
+            return_value=env_file,
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "run_compose",
+        ) as run_compose, patch.object(
+            operations, "create_snapshot",
+            return_value={"backup_id": "safety-backup"},
+        ) as snapshot, patch.object(
+            operations, "restore_snapshot",
+            side_effect=[RuntimeError("simulated restore failure"), None],
+        ) as restore, patch.object(
+            operations, "_start_with_image",
+        ) as start, patch.object(
+            operations, "_verify_started_aether",
+        ) as verify, patch.object(
+            operations, "validate_container_scope",
+        ):
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "The original safety snapshot was restored",
+            ):
+                operations.cmd_restore_backup(
+                    SimpleNamespace(backup_id=backup_id, yes=True)
+                )
+
+        snapshot.assert_called_once_with(
+            "aether-h2", image, "pre-restore"
+        )
+        self.assertEqual(
+            [call.args[0] for call in restore.call_args_list],
+            [backup_id, "safety-backup"],
+        )
+        self.assertEqual(start.call_count, 1)
+        start.assert_called_once_with("aether-h2", image, env_file)
+        verify.assert_called_once_with("aether-h2")
+        self.assertEqual(run_compose.call_count, 2)
+
+    def test_cmd_restore_restarts_service_when_safety_snapshot_fails(self):
+        image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
+        backup_id = "20261215T010101Z-aether-h2-1234abcd"
+        metadata = {
+            "backup_id": backup_id,
+            "service": "aether-h2",
+            "reason": "manual-backup",
+            "image": image,
+        }
+        running = {
+            "Config": {"Image": image},
+            "State": {"Running": True},
+        }
+        env_file = Path("/tmp/.env")
+
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("metadata.json"), Path("backup.tar.gz")),
+        ), patch.object(
+            operations, "inspect_container",
+            return_value=running,
+        ), patch.object(
+            operations, "env_file_for",
+            return_value=env_file,
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "run_compose",
+        ) as run_compose, patch.object(
+            operations, "create_snapshot",
+            side_effect=RuntimeError("simulated snapshot failure"),
+        ) as snapshot, patch.object(
+            operations, "_start_with_image",
+        )as start, patch.object(
+            operations, "_verify_started_aether",
+        ) as verify, patch.object(
+            operations, "restore_snapshot",
+        ) as restore:
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "simulated snapshot failure",
+            ):
+                operations.cmd_restore_backup(
+                    SimpleNamespace(backup_id=backup_id, yes=True)
+                )
+
+        snapshot.assert_called_once_with(
+            "aether-h2", image, "pre-restore"
+        )
+        run_compose.assert_called_once_with(
+            "aether-h2", ["stop", "aether-h2"], env_file
+        )
+        start.assert_called_once_with(
+            "aether-h2", image, env_file
+        )
+        verify.assert_called_once_with("aether-h2")
+        restore.assert_not_called()
+
+    def test_cmd_restore_keeps_previously_stopped_service_stopped(self):
+        image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
+        backup_id = "20261215T010101Z-aether-h2-1234abcd"
+        metadata = {
+            "backup_id": backup_id,
+            "service": "aether-h2",
+            "reason": "manual-backup",
+            "image": image,
+        }
+        stopped = {
+            "Config": {"Image": image},
+            "State": {"Running": False},
+        }
+
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("metadata.json"), Path("backup.tar.gz")),
+        ), patch.object(
+            operations, "inspect_container",
+            return_value=stopped,
+        ), patch.object(
+            operations, "env_file_for",
+            return_value=Path("/tmp/.env"),
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "run_compose",
+        ) as run_compose, patch.object(
+            operations, "create_snapshot",
+            return_value={"backup_id": "safety-backup"},
+        ) as snapshot, patch.object(
+            operations, "restore_snapshot",
+        ) as restore, patch.object(
+            operations, "_start_with_image",
+        ) as start, patch.object(
+            operations, "_verify_started_aether",
+        ) as verify:
+
+            result = operations.cmd_restore_backup(
+                SimpleNamespace(backup_id=backup_id, yes=True)
+            )
+
+        self.assertEqual(result, 0)
+        snapshot.assert_called_once_with(
+            "aether-h2", image, "pre-restore"
+        )
+        restore.assert_called_once_with(backup_id)
+        run_compose.assert_not_called()
+        start.assert_not_called()
+        verify.assert_not_called()
+
+    def test_cmd_restore_reports_both_backups_when_safety_recovery_fails(self):
+        image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
+        backup_id = "20261215T010101Z-aether-h2-1234abcd"
+        safety_id = "20261215T020202Z-aether-h2-5678abcd"
+        metadata = {
+            "backup_id": backup_id,
+            "service": "aether-h2",
+            "reason": "manual-backup",
+            "image": image,
+        }
+        running = {
+            "Config": {"Image": image},
+            "State": {"Running": True},
+        }
+        stopped = {"State": {"Running": False}}
+        stderr = io.StringIO()
+
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("metadata.json"), Path("backup.tar.gz")),
+        ), patch.object(
+            operations, "inspect_container",
+            side_effect=[running],
+        ), patch.object(
+            operations, "inspect_container_optional",
+            return_value=stopped,
+        ), patch.object(
+            operations, "env_file_for",
+            return_value=Path("/tmp/.env"),
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "run_compose",
+        ), patch.object(
+            operations, "create_snapshot",
+            return_value={"backup_id": safety_id},
+        ), patch.object(
+            operations, "restore_snapshot",
+            side_effect=[
+                RuntimeError("requested restore failed"),
+                RuntimeError("safety recovery failed"),
+            ],
+        ), patch.object(
+            operations, "_start_with_image",
+        ), patch.object(
+            operations, "validate_container_scope",
+        ), patch.object(
+            sys, "stderr", stderr,
+        ):
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "Safety recovery also failed",
+            ) as error:
+                operations.cmd_restore_backup(
+                    SimpleNamespace(backup_id=backup_id, yes=True)
+                )
+
+        output = stderr.getvalue()
+        self.assertIn("requested restore failed", str(error.exception))
+        self.assertIn("safety recovery failed", str(error.exception))
+        self.assertIn(safety_id, str(error.exception))
+        self.assertIn("SAFETY RESTORE ALSO FAILED", output)
+        self.assertIn("safety recovery failed", output)
+        self.assertIn(backup_id, output)
+        self.assertIn(safety_id, output)
+
+    def test_cmd_restore_recovers_when_initial_stop_fails(self):
+        image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
+        backup_id = "20261215T010101Z-aether-h2-1234abcd"
+        metadata = {
+            "backup_id": backup_id,
+            "service": "aether-h2",
+            "reason": "manual-backup",
+            "image": image,
+        }
+        running = {
+            "Config": {"Image": image},
+            "State": {"Running": True},
+        }
+        env_file = Path("/tmp/.env")
+
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("metadata.json"), Path("backup.tar.gz")),
+        ), patch.object(
+            operations, "inspect_container",
+            return_value=running,
+        ), patch.object(
+            operations, "env_file_for",
+            return_value=env_file,
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "run_compose",
+            side_effect=RuntimeError("simulated stop failure"),
+        ) as run_compose, patch.object(
+            operations, "_restart_if_stopped",
+        ) as restart, patch.object(
+            operations, "create_snapshot",
+        ) as snapshot, patch.object(
+            operations, "restore_snapshot",
+        ) as restore:
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "simulated stop failure",
+            ):
+                operations.cmd_restore_backup(
+                    SimpleNamespace(backup_id=backup_id, yes=True)
+                )
+
+        run_compose.assert_called_once_with(
+            "aether-h2", ["stop", "aether-h2"], env_file
+        )
+        restart.assert_called_once_with(
+            "aether-h2", image, env_file
+        )
+        snapshot.assert_not_called()
+        restore.assert_not_called()
+
+    def test_cmd_restore_reports_restart_failure_after_initial_stop_failure(self):
+        image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
+        backup_id = "20261215T010101Z-aether-h2-1234abcd"
+        metadata = {
+            "backup_id": backup_id,
+            "service": "aether-h2",
+            "reason": "manual-backup",
+            "image": image,
+        }
+        running = {
+            "Config": {"Image": image},
+            "State": {"Running": True},
+        }
+        env_file = Path("/tmp/.env")
+
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("metadata.json"), Path("backup.tar.gz")),
+        ), patch.object(
+            operations, "inspect_container",
+            return_value=running,
+        ), patch.object(
+            operations, "env_file_for",
+            return_value=env_file,
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "run_compose",
+            side_effect=RuntimeError("simulated stop failure"),
+        ), patch.object(
+            operations, "_restart_if_stopped",
+            side_effect=RuntimeError("simulated restart failure"),
+        ) as restart, patch.object(
+            operations, "create_snapshot",
+        ) as snapshot, patch.object(
+            operations, "restore_snapshot",
+        ) as restore:
+
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "Recovery restart also failed",
+            ) as error:
+                operations.cmd_restore_backup(
+                    SimpleNamespace(backup_id=backup_id, yes=True)
+                )
+
+        restart.assert_called_once_with(
+            "aether-h2", image, env_file
+        )
+        self.assertIn("simulated stop failure", str(error.exception))
+        self.assertIn("simulated restart failure", str(error.exception))
+        snapshot.assert_not_called()
+        restore.assert_not_called()
+
+    def test_cmd_restore_reports_restart_failure_when_safety_snapshot_fails(self):
+        image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
+        backup_id = "20261215T010101Z-aether-h2-1234abcd"
+        metadata = {
+            "backup_id": backup_id,
+            "service": "aether-h2",
+            "reason": "manual-backup",
+            "image": image,
+        }
+        running = {
+            "Config": {"Image": image},
+            "State": {"Running": True},
+        }
+        env_file = Path("/tmp/.env")
+
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("metadata.json"), Path("backup.tar.gz")),
+        ), patch.object(
+            operations, "inspect_container",
+            return_value=running,
+        ), patch.object(
+            operations, "env_file_for",
+            return_value=env_file,
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "run_compose",
+        ), patch.object(
+            operations, "create_snapshot",
+            side_effect=RuntimeError("snapshot disk failure"),
+        ), patch.object(
+            operations, "_start_with_image",
+            side_effect=RuntimeError("restart failure"),
+        ) as start, patch.object(
+            operations, "restore_snapshot",
+        ) as restore:
+
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "Restart recovery also failed",
+            ) as error:
+                operations.cmd_restore_backup(
+                    SimpleNamespace(backup_id=backup_id, yes=True)
+                )
+
+        self.assertIn("snapshot disk failure", str(error.exception))
+        self.assertIn("restart failure", str(error.exception))
+        start.assert_called_once_with(
+            "aether-h2", image, env_file
+        )
+        restore.assert_not_called()
+
+    def test_snapshot_refuses_symlinks(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            (data / "outside-link").symlink_to(root / "somewhere-else")
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(operations, "BACKUP_DIR", root / "backups"):
+                with self.assertRaises(operations.OperationsError):
+                    operations.create_snapshot(
+                        "aether-h2",
+                        "ghcr.io/cluvexstudio/aether@sha256:" + "b" * 64,
+                        "unit-test",
+                    )
+
+    def test_snapshot_checksum_detects_archive_tampering(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            (data / "state.txt").write_text("state", encoding="utf-8")
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(operations, "BACKUP_DIR", root / "backups"):
+                metadata = operations.create_snapshot(
+                    "aether-h2",
+                    "ghcr.io/cluvexstudio/aether@sha256:" + "e" * 64,
+                    "unit-test",
+                )
+                archive = root / "backups" / metadata["archive"]
+                with archive.open("ab") as handle:
+                    handle.write(b"tamper")
+                with self.assertRaises(operations.OperationsError):
+                    operations.load_backup(metadata["backup_id"])
+
+    def _run_mocked_trace(self, body, expected_warp, *, returncode=0, stderr="", status="200"):
+        output = body + f"\n{operations.TRACE_STATUS_MARKER}{status}\n"
+        with patch.object(operations.shutil, "which", return_value="/usr/bin/curl"), \
+             patch.object(operations.subprocess, "run", return_value=SimpleNamespace(
+                 returncode=returncode, stdout=output, stderr=stderr
+             )) as run:
+            result = operations.socks5_egress_check(1819, expected_warp)
+        return result, run
+
+    def test_socks5_egress_accepts_h2_warp_on(self):
+        result, run = self._run_mocked_trace(
+            "fl=abc\nhttp=http/2\ntls=TLSv1.3\nloc=IR\ncolo=FRA\nwarp=on",
+            "on",
+        )
+        self.assertTrue(result[0], result[1])
+        self.assertIn("warp=on", result[1])
+        command = run.call_args.args[0]
+        self.assertIn("socks5h://127.0.0.1:1819", command)
+        self.assertIn("--noproxy", command)
+
+    def test_socks5_egress_accepts_psiphon_warp_off(self):
+        result, _ = self._run_mocked_trace(
+            "http=http/2\ntls=TLSv1.3\nloc=US\ncolo=EWR\nwarp=off",
+            "off",
+        )
+        self.assertTrue(result[0], result[1])
+        self.assertIn("loc=US", result[1])
+
+    def test_socks5_egress_rejects_unexpected_warp_state(self):
+        result, _ = self._run_mocked_trace("loc=US\ncolo=EWR\nwarp=off", "on")
+        self.assertFalse(result[0])
+        self.assertIn("expects warp=on", result[1])
+
+    def test_socks5_egress_rejects_non_200_response(self):
+        result, _ = self._run_mocked_trace(
+            "loc=IR\ncolo=FRA\nwarp=on", "on", status="503"
+        )
+        self.assertFalse(result[0])
+        self.assertIn("HTTP 503", result[1])
+
+    def test_socks5_egress_rejects_malformed_trace(self):
+        result, _ = self._run_mocked_trace("loc=US\ncolo=EWR", "off")
+        self.assertFalse(result[0])
+        self.assertIn("warp=on/off", result[1])
+
+    def test_socks5_egress_reports_missing_curl(self):
+        with patch.object(operations.shutil, "which", return_value=None):
+            result = operations.socks5_egress_check(1819, "on")
+        self.assertFalse(result[0])
+        self.assertIn("curl is not installed", result[1])
+
+    def test_candidate_image_must_match_repo_and_digest(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            candidate_path = Path(temp_dir) / "versions.lock.candidate.json"
+            image = "ghcr.io/cluvexstudio/aether@sha256:" + "c" * 64
+            candidate_path.write_text(json.dumps({
                 "components": {
                     "aether": {
-                        "repository": repository,
-                        "version": "v2",
-                        "digest": digest,
-                        "image": repository + "@" + digest,
-                        "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v2",
+                        "repository": "ghcr.io/cluvexstudio/aether",
+                        "version": "v9.9.9",
+                        "digest": "sha256:" + "c" * 64,
+                        "image": image,
+                    "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v9.9.9",
+                    }
+                }
+            }), encoding="utf-8")
+            with patch.object(operations, "CANDIDATE_FILE", candidate_path):
+                self.assertEqual(operations.candidate_image("aether"), (image, "v9.9.9"))
+
+    def test_update_preflight_accepts_locked_and_staged_images_for_sequential_instances(self):
+        locked = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        staged = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        with patch.object(operations.stack, "load_lock", return_value={
+            "components": {"aether": {"image": locked}}
+        }), patch.object(operations, "validate_image_for_service"):
+            self.assertEqual(
+                operations._verify_aether_image_matches_lock(
+                    {"Config": {"Image": locked}}, candidate_image_ref=staged
+                ),
+                locked,
+            )
+            self.assertEqual(
+                operations._verify_aether_image_matches_lock(
+                    {"Config": {"Image": staged}}, candidate_image_ref=staged
+                ),
+                staged,
+            )
+            with self.assertRaises(operations.OperationsError):
+                operations._verify_aether_image_matches_lock(
+                    {"Config": {"Image": "ghcr.io/cluvexstudio/aether@sha256:" + "3" * 64}},
+                    candidate_image_ref=staged,
+                )
+
+    def test_lock_rollback_updates_only_aether_and_preserves_panel_lock(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lock_path = Path(temp_dir) / "versions.lock.json"
+            lock_path.write_text("{}\n", encoding="utf-8")
+            old_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+            new_image = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+            panel_image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "f" * 64
+            previous_lock = {
+                "repository": "ghcr.io/cluvexstudio/aether",
+                "version": "v1.0.0",
+                "digest": "sha256:" + "1" * 64,
+                "image": old_image,
+                "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+            }
+            current_lock = {
+                "repository": "ghcr.io/cluvexstudio/aether",
+                "version": "v2.0.0",
+                "digest": "sha256:" + "2" * 64,
+                "image": new_image,
+                "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v2.0.0",
+            }
+            lock = {"schema": 1, "components": {
+                "aether": current_lock,
+                "x-ui": {"repository": "ghcr.io/mhsanaei/3x-ui", "version": "v3.12.0",
+                         "digest": "sha256:" + "f" * 64, "image": panel_image},
+            }}
+            with patch.object(operations.stack, "load_lock", return_value=lock), \
+                 patch.object(operations.stack, "LOCK_FILE", lock_path):
+                operations.write_aether_lock_item(previous_lock)
+            written = json.loads(lock_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["components"]["aether"], previous_lock)
+            self.assertEqual(written["components"]["x-ui"]["image"], panel_image)
+
+    def test_auto_rollback_takes_safety_snapshot_of_failed_update_state(self):
+        failed_image = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        current = {"Config": {"Image": failed_image}, "State": {"Running": False}}
+        with patch.object(operations, "run_compose"), \
+              patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "_ensure_stopped", return_value=current), \
+             patch.object(operations, "create_snapshot", return_value={"backup_id": "safety-id"}) as snapshot, \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_aether"):
+            result = operations._auto_rollback("aether-h2", "pre-update-id", previous_image, Path("/tmp/.env"))
+        self.assertEqual(result, "safety-id")
+        snapshot.assert_called_once_with("aether-h2", failed_image, "pre-auto-rollback")
+        restore.assert_called_once_with("pre-update-id")
+        start.assert_called_once_with("aether-h2", previous_image, Path("/tmp/.env"))
+
+    def test_auto_rollback_restarts_service_when_safety_snapshot_fails(self):
+        failed_image = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        env_file = Path("/tmp/.env")
+        current = {"Config": {"Image": failed_image}, "State": {"Running": False}}
+
+        with patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "_ensure_stopped", return_value=current), \
+             patch.object(
+                 operations,
+                 "create_snapshot",
+                 side_effect=operations.OperationsError("disk full"),
+             ), \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_aether") as verify:
+
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "no runtime data was restored",
+            ):
+                operations._auto_rollback(
+                    "aether-h2",
+                    "pre-update-id",
+                    previous_image,
+                    env_file,
+                )
+
+        start.assert_called_once_with("aether-h2", failed_image, env_file)
+        verify.assert_called_once_with("aether-h2")
+
+    def test_auto_rollback_reports_failure_when_service_restart_fails(self):
+        failed_image = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        env_file = Path("/tmp/.env")
+        current = {"Config": {"Image": failed_image}, "State": {"Running": False}}
+
+        with patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "_ensure_stopped", return_value=current), \
+             patch.object(
+                 operations,
+                 "create_snapshot",
+                 side_effect=operations.OperationsError("disk full"),
+             ), \
+             patch.object(
+                 operations,
+                 "_start_with_image",
+                 side_effect=RuntimeError("start failed"),
+             ) as start, \
+             patch.object(operations, "_verify_started_aether") as verify:
+
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "failed to restart",
+            ):
+                operations._auto_rollback(
+                    "aether-h2",
+                    "pre-update-id",
+                    previous_image,
+                    env_file,
+                )
+
+        start.assert_called_once_with("aether-h2", failed_image, env_file)
+        verify.assert_not_called()
+
+    def test_per_instance_rollback_creates_safety_snapshot_before_restore(self):
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        updated_image = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        metadata = {
+            "backup_id": "20261215T010101Z-aether-h2-1234abcd",
+            "service": "aether-h2",
+            "reason": "pre-update",
+            "image": previous_image,
+            "updated_image": updated_image,
+            "update_result": "updated",
+            "previous_lock": {
+                "repository": "ghcr.io/cluvexstudio/aether",
+                "version": "v1.0.0",
+                "digest": "sha256:" + "1" * 64,
+                "image": previous_image,
+                "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+            },
+        }
+        container = {"Config": {"Image": updated_image}, "State": {"Running": True}}
+        env_file = Path("/tmp/.env")
+        with patch.object(operations, "load_backup", return_value=(metadata, Path("metadata.json"), Path("archive.tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"aether": {"image": previous_image}}}), \
+             patch.object(operations, "env_file_for", return_value=env_file), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "run_compose"), \
+              patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", return_value={"backup_id": "safety-id"}) as snapshot, \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_service"), \
+             patch.object(operations, "write_metadata") as write:
+            result = operations.cmd_rollback(SimpleNamespace(backup_id=metadata["backup_id"], yes=True))
+        self.assertEqual(result, 0)
+        snapshot.assert_called_once_with("aether-h2", updated_image, "pre-rollback")
+        restore.assert_called_once_with(metadata["backup_id"])
+        start.assert_called_once_with("aether-h2", previous_image, env_file)
+        self.assertEqual(metadata["rollback_safety_backup_id"], "safety-id")
+        write.assert_called_once()
+
+    def test_release_rollback_restores_all_instances_and_reverts_lock_last(self):
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        candidate = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_lock = {
+            "repository": "ghcr.io/cluvexstudio/aether",
+            "version": "v1.0.0",
+            "digest": "sha256:" + "1" * 64,
+            "image": previous_image,
+            "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+        }
+        records = {}
+        for service in ("aether-h2", "aether-psiphon"):
+            backup_id = f"20261215T010101Z-{service}-1234abcd"
+            records[backup_id] = {
+                "backup_id": backup_id,
+                "service": service,
+                "reason": "pre-update",
+                "image": previous_image,
+                "updated_image": candidate,
+                "update_result": "updated-egress-unverified",
+                "previous_lock": previous_lock,
+            }
+        containers = {
+            service: {"Config": {"Image": candidate}, "State": {"Running": True}}
+            for service in (
+                records[list(records)[0]]["service"],
+                records[list(records)[1]]["service"],
+            )
+        }
+        env_file = Path("/tmp/.env")
+        with patch.object(operations, "stack") as stack_mock, \
+             patch.object(operations, "service_names", return_value=["aether-h2", "aether-psiphon", "x-ui"]), \
+             patch.object(operations, "load_backup", side_effect=lambda backup_id: (records[backup_id], Path(backup_id + ".json"), Path(backup_id + ".tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", side_effect=lambda service: containers[service]), \
+             patch.object(operations, "_instance_host_port", side_effect=[1819, 1821]), \
+             patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_require_aether_egress"), \
+             patch.object(operations, "env_file_for", return_value=env_file), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "run_compose"), \
+              patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_aether"), \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "write_aether_lock_item") as write_lock, \
+             patch.object(operations, "write_metadata") as write_metadata:
+            stack_mock.render.return_value = None
+            stack_mock.load_lock.return_value = {"components": {"aether": {
+                "repository": "ghcr.io/cluvexstudio/aether", "image": candidate
+            }}}
+            stack_mock.StackError = RuntimeError
+            result = operations.cmd_rollback_release(SimpleNamespace(backup_ids=list(records), yes=True))
+        self.assertEqual(result, 0)
+        write_lock.assert_called_once_with(previous_lock)
+        self.assertEqual(start.call_count, 4)  # two safety restarts, then two previous-image starts
+        self.assertEqual(restore.call_count, 2)
+        self.assertEqual(write_metadata.call_count, 2)
+
+    def test_release_rollback_restores_metadata_if_finalization_fails(self):
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        candidate = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_lock = {
+            "repository": "ghcr.io/cluvexstudio/aether",
+            "version": "v1.0.0",
+            "digest": "sha256:" + "1" * 64,
+            "image": previous_image,
+            "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+        }
+        records = {}
+        for service in ("aether-h2", "aether-psiphon"):
+            backup_id = f"20261215T010101Z-{service}-1234abcd"
+            records[backup_id] = {
+                "backup_id": backup_id,
+                "service": service,
+                "reason": "pre-update",
+                "image": previous_image,
+                "updated_image": candidate,
+                "update_result": "updated",
+                "previous_lock": previous_lock,
+            }
+
+        containers = {
+            service: {"Config": {"Image": candidate}, "State": {"Running": True}}
+            for service in ("aether-h2", "aether-psiphon")
+        }
+        env_file = Path("/tmp/.env")
+
+        with patch.object(operations, "stack") as stack_mock, \
+             patch.object(operations, "service_names", return_value=["aether-h2", "aether-psiphon", "x-ui"]), \
+             patch.object(operations, "load_backup", side_effect=lambda backup_id: (records[backup_id], Path(backup_id + ".json"), Path(backup_id + ".tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", side_effect=lambda service: containers[service]), \
+             patch.object(operations, "_instance_host_port", side_effect=[1819, 1821]), \
+             patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_require_aether_egress"), \
+             patch.object(operations, "env_file_for", return_value=env_file), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_aether"), \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "write_aether_lock_item") as write_lock, \
+             patch.object(
+                 operations,
+                 "write_metadata",
+                 side_effect=[
+                     None,
+                     RuntimeError("disk full"),
+                     None,
+                     None,
+                 ],
+             ) as write_metadata:
+
+            stack_mock.render.return_value = None
+            stack_mock.load_lock.return_value = {
+                "components": {
+                    "aether": {
+                        "repository": "ghcr.io/cluvexstudio/aether",
+                        "image": candidate,
                     }
                 }
             }
-            lock_path.write_text(json.dumps(lock), encoding="utf-8")
-            candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
-            with patch.object(releases, "ROOT", root), \
-                 patch.object(releases, "LOCK_FILE", lock_path), \
-                 patch.object(releases, "CANDIDATE_FILE", candidate_path), \
-                 patch.object(releases, "verify_aether_instances_deployed") as verify, \
-                 patch("builtins.input", return_value="PROMOTE aether"):
-                releases.promote_candidate("aether")
-                verify.assert_called_once_with(repository + "@" + digest)
-            result = json.loads(lock_path.read_text(encoding="utf-8"))
-            self.assertEqual(result["components"]["aether"]["version"], "v2")
-            self.assertEqual(result["components"]["x-ui"], lock["components"]["x-ui"])
+            stack_mock.StackError = RuntimeError
 
-    def test_promote_rejects_candidate_from_different_repository(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            lock_path = root / "versions.lock.json"
-            candidate_path = root / "versions.lock.candidate.json"
-            lock_path.write_text(json.dumps({"components": {"aether": {
-                "repository": "ghcr.io/cluvexstudio/aether",
-                "image": "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64,
-            }}}), encoding="utf-8")
-            candidate_path.write_text(json.dumps({"components": {"aether": {
-                "repository": "attacker.invalid/other",
-                "version": "v2",
-                "digest": "sha256:" + "b" * 64,
-                "image": "attacker.invalid/other@sha256:" + "b" * 64,
-                "release_url": "https://example.invalid/release",
-            }}}), encoding="utf-8")
-            with patch.object(releases, "LOCK_FILE", lock_path), \
-                 patch.object(releases, "CANDIDATE_FILE", candidate_path):
-                with self.assertRaises(releases.ReleaseError):
-                    releases.promote_candidate("aether")
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "Original metadata was restored",
+            ):
+                operations.cmd_rollback_release(
+                    SimpleNamespace(backup_ids=list(records), yes=True)
+                )
 
-    def test_deployment_verifier_accepts_all_expected_runtime_bindings(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            manifest_dir = root / "aether" / "instances"
-            manifest_dir.mkdir(parents=True)
-            (manifest_dir / "h2.json").write_text(json.dumps({
-                "id": "h2", "host_port": 1819, "container_port": 1819,
-            }), encoding="utf-8")
-            candidate = "ghcr.io/cluvexstudio/aether@sha256:" + "c" * 64
-            container = {
-                "Config": {
-                    "Image": candidate,
-                    "Labels": {
-                        "com.docker.compose.project": "iran-server-stack",
-                        "com.docker.compose.service": "aether-h2",
-                    },
-                },
-                "State": {"Running": True},
-                "Mounts": [{"Source": str(root / "runtime" / "aether" / "h2"), "Destination": "/data"}],
-                "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
-            }
-            result = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
-            fake_socket = MagicMock()
-            with patch.object(releases, "ROOT", root), \
-                 patch.object(releases.subprocess, "run", return_value=result), \
-                 patch.object(releases.socket, "create_connection", return_value=fake_socket):
-                releases.verify_aether_instances_deployed(candidate)
+        self.assertEqual(write_metadata.call_count, 4)
 
-    def test_deployment_verifier_rejects_wrong_compose_project(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            manifest_dir = root / "aether" / "instances"
-            manifest_dir.mkdir(parents=True)
-            (manifest_dir / "h2.json").write_text(json.dumps({
-                "id": "h2", "host_port": 1819, "container_port": 1819,
-            }), encoding="utf-8")
-            container = {
-                "Config": {
-                    "Image": "ghcr.io/cluvexstudio/aether@sha256:" + "c" * 64,
-                    "Labels": {
-                        "com.docker.compose.project": "other-project",
-                        "com.docker.compose.service": "aether-h2",
-                    },
-                },
-                "State": {"Running": True},
-                "Mounts": [{"Source": str(root / "runtime" / "aether" / "h2"), "Destination": "/data"}],
-                "NetworkSettings": {"Ports": {"1819/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1819"}]}},
-            }
-            result = SimpleNamespace(returncode=0, stdout=json.dumps([container]))
-            with patch.object(releases, "ROOT", root), \
-                 patch.object(releases.subprocess, "run", return_value=result):
-                with self.assertRaises(releases.ReleaseError):
-                    releases.verify_aether_instances_deployed(
-                        "ghcr.io/cluvexstudio/aether@sha256:" + "c" * 64
-                    )
+        for call in write_metadata.call_args_list[2:]:
+            restored_metadata = call.args[1]
+            self.assertEqual(
+                restored_metadata["update_result"],
+                "updated",
+            )
+        self.assertEqual(start.call_count, 4)
+        self.assertEqual(restore.call_count, 2)
+        write_lock.assert_called_once_with(previous_lock)
 
-
-    def test_latest_stable_tag_returns_release_tag_and_url(self):
-        payload = {
-            "tag_name": "v2.6.0",
-            "html_url": "https://github.com/CluvexStudio/Aether/releases/tag/v2.6.0",
-            "prerelease": False,
-            "draft": False,
+    def test_release_rollback_recovers_candidate_state_when_one_instance_fails(self):
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        candidate = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_lock = {
+            "repository": "ghcr.io/cluvexstudio/aether",
+            "version": "v1.0.0",
+            "digest": "sha256:" + "1" * 64,
+            "image": previous_image,
+            "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
         }
-        response = io.BytesIO(json.dumps(payload).encode("utf-8"))
+        records = {}
+        for service in ("aether-h2", "aether-psiphon"):
+            backup_id = f"20261215T010101Z-{service}-1234abcd"
+            records[backup_id] = {
+                "backup_id": backup_id, "service": service, "reason": "pre-update",
+                "image": previous_image, "updated_image": candidate, "update_result": "updated",
+                "previous_lock": previous_lock,
+            }
+        containers = {service: {"Config": {"Image": candidate}, "State": {"Running": True}}
+                      for service in ("aether-h2", "aether-psiphon")}
+        # Two candidate-state checks during safety snapshotting succeed, the first
+        # rollback health check succeeds, and the second fails. Recovery checks succeed.
+        verify_results = [None, None, None, RuntimeError("smoke test failed"), None, None]
+        def verify_side_effect(_service):
+            result = verify_results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+        with patch.object(operations, "stack") as stack_mock, \
+             patch.object(operations, "service_names", return_value=["aether-h2", "aether-psiphon", "x-ui"]), \
+             patch.object(operations, "load_backup", side_effect=lambda backup_id: (records[backup_id], Path(backup_id + ".json"), Path(backup_id + ".tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", side_effect=lambda service: containers[service]), \
+             patch.object(operations, "_instance_host_port", side_effect=[1819, 1821]), \
+             patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_require_aether_egress"), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "run_compose"), \
+              patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \
+             patch.object(operations, "_start_with_image"), \
+             patch.object(operations, "_verify_started_aether", side_effect=verify_side_effect), \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "write_aether_lock_item") as write_lock:
+            stack_mock.render.return_value = None
+            stack_mock.load_lock.return_value = {"components": {"aether": {
+                "repository": "ghcr.io/cluvexstudio/aether", "image": candidate
+            }}}
+            stack_mock.StackError = RuntimeError
+            with self.assertRaises(operations.OperationsError):
+                operations.cmd_rollback_release(SimpleNamespace(backup_ids=list(records), yes=True))
+        self.assertEqual(restore.call_count, 4)  # two old snapshots, then two safety snapshots
+        restored_ids = [call.args[0] for call in restore.call_args_list]
+        self.assertEqual(restored_ids, [records[list(records)[0]]["backup_id"], records[list(records)[1]]["backup_id"], "safe-h2", "safe-psiphon"])
+        write_lock.assert_not_called()
+
+    def test_ensure_stopped_rejects_missing_container_before_stop(self):
+        with patch.object(
+            operations, "inspect_container_optional", return_value=None
+        ), patch.object(operations, "run_compose") as run_compose:
+            with self.assertRaises(operations.OperationsError):
+                operations._ensure_stopped("aether-h2", Path("/tmp/.env"))
+
+        run_compose.assert_not_called()
+
+    def test_ensure_stopped_validates_scope_before_stop(self):
+        running = {"State": {"Running": True}}
 
         with patch.object(
-            releases.urllib.request,
-            "urlopen",
-            return_value=response,
-        ):
-            tag, url = releases.latest_stable_tag("CluvexStudio/Aether")
+            operations, "inspect_container_optional", return_value=running
+        ), patch.object(
+            operations,
+            "validate_container_scope",
+            side_effect=operations.OperationsError("wrong scope"),
+        ), patch.object(operations, "run_compose") as run_compose:
+            with self.assertRaises(operations.OperationsError):
+                operations._ensure_stopped("aether-h2", Path("/tmp/.env"))
 
-        self.assertEqual(tag, "v2.6.0")
-        self.assertEqual(url, payload["html_url"])
+        run_compose.assert_not_called()
 
-    def test_latest_stable_tag_rejects_prerelease_draft_and_missing_tag(self):
-        invalid_payloads = [
-            {"tag_name": "v2.6.0-beta", "prerelease": True, "draft": False},
-            {"tag_name": "v2.6.0", "prerelease": False, "draft": True},
-            {"prerelease": False, "draft": False},
-        ]
+    def test_ensure_stopped_stops_and_revalidates_running_container(self):
+        running = {"State": {"Running": True}}
+        stopped = {"State": {"Running": False}}
+        env_file = Path("/tmp/.env")
 
-        for payload in invalid_payloads:
-            response = io.BytesIO(json.dumps(payload).encode("utf-8"))
-            with patch.object(
-                releases.urllib.request,
-                "urlopen",
-                return_value=response,
-            ):
-                with self.subTest(payload=payload):
-                    with self.assertRaises(releases.ReleaseError):
-                        releases.latest_stable_tag("CluvexStudio/Aether")
+        with patch.object(
+            operations,
+            "inspect_container_optional",
+            side_effect=[running, stopped],
+        ), patch.object(
+            operations, "validate_container_scope"
+        ) as validate_scope, patch.object(
+            operations, "run_compose"
+        ) as run_compose:
+            result = operations._ensure_stopped("aether-h2", env_file)
 
-    def test_resolve_digest_returns_valid_sha256_digest(self):
-        expected = "sha256:" + "a" * 64
-        result = SimpleNamespace(
-            stdout=f"Name: example/image\nDigest: {expected}\n",
-            stderr="",
-            returncode=0,
+        self.assertIs(result, stopped)
+        self.assertEqual(validate_scope.call_count, 2)
+        run_compose.assert_called_once_with(
+            "aether-h2", ["stop", "aether-h2"], env_file, check=False
         )
 
-        with patch.object(releases.subprocess, "run", return_value=result):
-            digest = releases.resolve_digest("ghcr.io/example/image", "v1.0.0")
 
-        self.assertEqual(digest, expected)
+class PanelHealthTests(unittest.TestCase):
+    def test_panel_health_is_healthy_when_both_ports_db_and_http_pass(self):
+        with patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_panel_database_subscription_port", return_value="18443"), \
+             patch.object(operations, "_panel_http_reachable", return_value=True):
+            status, detail = operations.panel_application_health(
+                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+            )
+        self.assertEqual(status, "HEALTHY")
+        self.assertIn("database subPort matches", detail)
+
+    def test_panel_health_is_down_when_either_tcp_listener_fails(self):
+        with patch.object(operations, "tcp_listener_open", side_effect=[True, False]):
+            status, detail = operations.panel_application_health(
+                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+            )
+        self.assertEqual(status, "DOWN")
+        self.assertIn("subscription TCP listener", detail)
+
+    def test_panel_health_is_unverified_when_database_cannot_be_read(self):
+        with patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_panel_database_subscription_port", return_value=None):
+            status, _ = operations.panel_application_health(
+                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+            )
+        self.assertEqual(status, "UNVERIFIED")
+
+    def test_panel_health_is_degraded_when_database_port_mismatches(self):
+        with patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_panel_database_subscription_port", return_value="2096"):
+            status, _ = operations.panel_application_health(
+                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+            )
+        self.assertEqual(status, "DEGRADED")
+
+    def test_panel_health_is_degraded_when_http_endpoint_fails(self):
+        with patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_panel_database_subscription_port", return_value="18443"), \
+             patch.object(operations, "_panel_http_reachable", return_value=False):
+            status, _ = operations.panel_application_health(
+                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+            )
+        self.assertEqual(status, "DEGRADED")
+
+    def test_panel_http_probe_rejects_invalid_private_path_without_network_access(self):
+        with patch.object(operations.socket, "create_connection") as connect:
+            self.assertFalse(operations._panel_http_reachable(2053, "../not-a-private-path"))
+        connect.assert_not_called()
+
+    def test_panel_database_reader_returns_none_for_symlink(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "real.db"
+            target.touch()
+            link = Path(temp_dir) / "linked.db"
+            link.symlink_to(target)
+            self.assertIsNone(operations._panel_database_subscription_port(link))
 
 
-    def test_resolve_digest_rejects_invalid_digest_output(self):
-        result = SimpleNamespace(
-            stdout="Name: example/image\nDigest: invalid-digest\n",
-            stderr="",
-            returncode=0,
-        )
+    def test_require_backup_space_refuses_when_disk_is_full(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            data = root / "runtime" / "aether" / "h2"
+            data.mkdir(parents=True)
+            (data / "state.bin").write_bytes(b"x" * 1024)
+            with patch.object(operations, "BACKUP_DIR", root / "backups"), patch.object(operations.shutil, "disk_usage", return_value=SimpleNamespace(free=1)):
+                with self.assertRaisesRegex(operations.OperationsError, "Insufficient disk space"):
+                    operations.require_backup_space([data])
 
-        with patch.object(releases.subprocess, "run", return_value=result):
-            with self.assertRaises(releases.ReleaseError):
-                releases.resolve_digest("ghcr.io/example/image", "v1.0.0")
+    def test_snapshot_removes_temporary_archive_after_write_failure(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            (data / "state.txt").write_text("state", encoding="utf-8")
+            backup_dir = root / "backups"
+            with patch.object(operations, "ROOT", root), patch.object(operations, "RUNTIME_DIR", runtime), patch.object(operations, "BACKUP_DIR", backup_dir), patch.object(operations, "require_backup_space", return_value=1), patch.object(operations.tarfile, "open", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    operations.create_snapshot("aether-h2", "ghcr.io/cluvexstudio/aether@sha256:" + "b" * 64, "unit-test")
+            self.assertEqual(list(backup_dir.iterdir()), [])
 
-    def test_resolve_digest_handles_docker_execution_errors(self):
-        failures = [
-            FileNotFoundError("docker not found"),
-            releases.subprocess.TimeoutExpired(
-                cmd="docker",
-                timeout=90,
-            ),
-            releases.subprocess.CalledProcessError(
-                1,
-                "docker",
-                stderr="registry access denied",
-            ),
+    def test_backup_prune_dry_run_does_not_remove_anything(self):
+        records = [
+            ("20261221T000000Z-aether-h2-00000001", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-21T00:00:00+00:00"}, None),
+            ("20261222T000000Z-aether-h2-00000002", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-22T00:00:00+00:00"}, None),
+            ("20261223T000000Z-aether-h2-00000003", {"service":"aether-h2","reason":"pre-restore","created_at":"2026-12-23T00:00:00+00:00"}, None),
         ]
+        with patch.object(operations, "_backup_inventory", return_value=records):
+            result = operations.cmd_backup_prune(SimpleNamespace(keep=1, apply=False, yes=False))
+        self.assertEqual(result, 0)
 
-        for error in failures:
-            with self.subTest(error=type(error).__name__):
-                with patch.object(
-                    releases.subprocess,
-                    "run",
-                    side_effect=error,
-                ):
-                    with self.assertRaises(releases.ReleaseError):
-                        releases.resolve_digest(
-                            "ghcr.io/example/image",
-                            "v1.0.0",
-                        )
-    def test_collect_locked_policy_preserves_existing_component(self):
+    def test_backup_prune_apply_only_deletes_old_manual_backup(self):
+        records = [
+            ("20261221T000000Z-aether-h2-00000001", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-21T00:00:00+00:00"}, None),
+            ("20261222T000000Z-aether-h2-00000002", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-22T00:00:00+00:00"}, None),
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            old_id = records[0][0]
+            new_id = records[1][0]
+            for backup_id in (old_id, new_id):
+                (directory / f"{backup_id}.json").write_text("{}", encoding="utf-8")
+                (directory / f"{backup_id}.tar.gz").write_bytes(b"archive")
+            with patch.object(operations, "_backup_inventory", return_value=records), patch.object(operations, "BACKUP_DIR", directory), patch.object(operations, "confirm") as confirm:
+                result = operations.cmd_backup_prune(SimpleNamespace(keep=1, apply=True, yes=False))
+            self.assertEqual(result, 0)
+            confirm.assert_called_once_with("PRUNE MANUAL BACKUPS", False)
+            self.assertFalse((directory / f"{old_id}.json").exists())
+            self.assertTrue((directory / f"{new_id}.json").exists())
+
+
+    def test_restore_snapshot_refuses_low_space_before_removing_runtime(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            policy_path = root / "policy.json"
-            lock_path = root / "lock.json"
-
-            policy = {
-                "aether": {"mode": "locked"}
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            existing = data / "existing.txt"
+            existing.write_text("keep-me", encoding="utf-8")
+            backup_dir = root / "backups"
+            backup_dir.mkdir()
+            backup_id = "20261225T010101Z-aether-h2-1234abcd"
+            archive_path = backup_dir / f"{backup_id}.tar.gz"
+            source_dir = root / "fixture" / "runtime" / "aether" / "h2"
+            source_dir.mkdir(parents=True)
+            (source_dir / "new.txt").write_bytes(b"n" * 4096)
+            with tarfile.open(archive_path, "w:gz") as archive:
+                archive.add(source_dir, arcname="runtime/aether/h2")
+            metadata = {
+                "backup_id": backup_id,
+                "service": "aether-h2",
+                "roots": ["runtime/aether/h2", "runtime/env/h2.env"],
             }
-            lock = {
-                "components": {
-                    "aether": {
-                        "version": "v2.5.0",
-                        "digest": "sha256:" + "a" * 64,
-                        "image": "ghcr.io/example/aether@sha256:" + "a" * 64,
-                    },
-                    "x-ui": {
-                        "version": "v3.12.0",
-                        "image": "keep-this",
-                    },
+            with patch.object(operations, "ROOT", root), patch.object(operations, "RUNTIME_DIR", runtime), patch.object(operations, "BACKUP_DIR", backup_dir), patch.object(operations, "load_backup", return_value=(metadata, backup_dir / f"{backup_id}.json", archive_path)), patch.object(operations.shutil, "disk_usage", return_value=SimpleNamespace(free=1)):
+                with self.assertRaisesRegex(operations.OperationsError, "Insufficient disk space for restore"):
+                    operations.restore_snapshot(backup_id)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep-me")
+
+
+    def test_panel_container_scope_requires_host_network(self):
+        roots = operations.required_mount_mapping("x-ui")
+        container = {
+            "Config": {
+                "Labels": {
+                    "com.docker.compose.project": operations.PROJECT_NAME,
+                    "com.docker.compose.service": "x-ui",
                 }
-            }
+            },
+            "Mounts": [
+                {"Type": "bind", "Source": str(source), "Destination": destination}
+                for source, destination in roots.items()
+            ],
+            "HostConfig": {"NetworkMode": "bridge"},
+        }
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_container_scope("x-ui", container)
 
-            policy_path.write_text(json.dumps(policy), encoding="utf-8")
-            lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    def test_update_xui_uses_snapshot_candidate_and_panel_health(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
+        with patch.object(operations.stack, "render"), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "_verify_started_xui") as health, \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
+             patch.object(operations, "run_compose") as compose, \
+             patch.object(operations, "create_snapshot", return_value=backup) as snapshot, \
+             patch.object(operations, "write_metadata") as metadata, \
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            result = operations.cmd_update_xui(SimpleNamespace(yes=True))
+        self.assertEqual(result, 0)
+        snapshot.assert_called_once_with("x-ui", previous["image"], "pre-update")
+        self.assertEqual(health.call_count, 2)
+        self.assertEqual(compose.call_count, 3)
+        self.assertEqual(compose.call_args_list[0].args[1][:2], ["pull", "x-ui"])
+        self.assertEqual(compose.call_args_list[1].args[1][:2], ["stop", "x-ui"])
+        self.assertEqual(compose.call_args_list[2].args[1][-1], "x-ui")
+        self.assertEqual(metadata.call_args.args[1]["updated_version"], "v3.13.0")
 
-            with patch.object(releases, "POLICY_FILE", policy_path), \
-                 patch.object(releases, "LOCK_FILE", lock_path), \
-                 patch.object(releases, "latest_stable_tag") as latest, \
-                 patch.object(releases, "resolve_digest") as resolve:
-                candidate = releases.collect()
+    def test_update_xui_health_failure_invokes_automatic_rollback(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
+        with patch.object(operations.stack, "render"), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "create_snapshot", return_value=backup), \
+             patch.object(operations, "write_metadata") as metadata, \
+             patch.object(operations, "_auto_rollback", return_value="20261225T120100Z-x-ui-5678abcd") as rollback, \
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            with self.assertRaises(operations.OperationsError):
+                operations.cmd_update_xui(SimpleNamespace(yes=True))
+        rollback.assert_called_once_with(
+            "x-ui", backup["backup_id"], previous["image"], Path("/tmp/private.env")
+        )
+        self.assertEqual(metadata.call_args.args[1]["update_result"], "auto-rolled-back")
 
-            latest.assert_not_called()
-            resolve.assert_not_called()
-            self.assertEqual(candidate, lock)
+    def test_update_xui_keeps_manual_rollback_metadata_when_auto_recovery_fails(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
+        with patch.object(operations.stack, "render"), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
+             patch.object(operations, "run_compose"), \
+             patch.object(operations, "create_snapshot", return_value=backup), \
+             patch.object(operations, "write_metadata") as metadata, \
+             patch.object(operations, "_auto_rollback", side_effect=operations.OperationsError("rollback failed")), \
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            with self.assertRaises(operations.OperationsError):
+                operations.cmd_update_xui(SimpleNamespace(yes=True))
+        self.assertEqual(metadata.call_args.args[1]["update_result"], "updated")
+        self.assertEqual(metadata.call_args.args[1]["updated_image"], candidate)
 
-    def test_collect_latest_stable_updates_only_selected_component(self):
+
+    def test_rollback_xui_restores_previous_lock_after_promoted_release(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        updated = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        metadata = {
+            "service": "x-ui", "reason": "pre-update", "update_result": "updated",
+            "image": previous["image"], "updated_image": updated,
+            "previous_lock": previous,
+        }
+        container = {"Config": {"Image": updated}, "State": {"Running": True}}
+        safety = {"backup_id": "20261225T120100Z-x-ui-5678abcd"}
+        with patch.object(operations, "load_backup", return_value=(metadata, Path("/tmp/backup.json"), Path("/tmp/backup.tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", return_value=container), \
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": {"image": updated}}}), \
+             patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", return_value=safety), \
+             patch.object(operations, "restore_snapshot") as restore, \
+             patch.object(operations, "_start_with_image") as start, \
+             patch.object(operations, "_verify_started_service") as verify, \
+             patch.object(operations, "_write_lock_component") as write_lock, \
+             patch.object(operations, "write_metadata") as write_metadata:
+            result = operations.cmd_rollback(SimpleNamespace(backup_id="20261225T120000Z-x-ui-1234abcd", yes=True))
+        self.assertEqual(result, 0)
+        restore.assert_called_once_with("20261225T120000Z-x-ui-1234abcd")
+        start.assert_called_once_with("x-ui", previous["image"], Path("/tmp/private.env"))
+        verify.assert_called_once_with("x-ui")
+        write_lock.assert_called_once_with("x-ui", previous)
+        self.assertEqual(metadata["update_result"], "rolled-back")
+        write_metadata.assert_called_once()
+
+
+
+    def test_existing_aether_xray_profile_configures_only_external_panel_paths(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            policy_path = root / "policy.json"
-            lock_path = root / "lock.json"
+            project = root / "aether-xray"
+            data = project / "data"
+            compose = project / "compose.yaml"
+            backups_parent = root / "backups"
+            backups = backups_parent / "stack-operations"
+            project.mkdir()
+            data.mkdir()
+            compose.write_text("services: {}\\n", encoding="utf-8")
+            for name in ("3xui", "acme", "certs"):
+                (data / name).mkdir()
+            backups_parent.mkdir()
+            with patch.object(operations, "EXISTING_AETHER_XRAY_PROJECT_DIRECTORY", project), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY_COMPOSE_FILE", compose), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY_DATA_DIRECTORY", data), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY_BACKUP_DIRECTORY", backups):
+                previous = (
+                    operations.PROJECT_NAME, operations.COMPOSE_PROJECT_DIRECTORY,
+                    operations.COMPOSE_FILE_PATH, operations.RUNTIME_DIR,
+                    operations.BACKUP_DIR, operations.EXISTING_AETHER_XRAY,
+                )
+                try:
+                    operations.configure_existing_aether_xray_profile()
+                    self.assertEqual(operations.PROJECT_NAME, "aether-xray")
+                    self.assertEqual(operations.COMPOSE_PROJECT_DIRECTORY, project)
+                    self.assertEqual(operations.COMPOSE_FILE_PATH, compose)
+                    self.assertEqual(operations.RUNTIME_DIR, data)
+                    self.assertEqual(operations.BACKUP_DIR, backups)
+                    self.assertTrue(operations.EXISTING_AETHER_XRAY)
+                finally:
+                    (operations.PROJECT_NAME, operations.COMPOSE_PROJECT_DIRECTORY,
+                     operations.COMPOSE_FILE_PATH, operations.RUNTIME_DIR,
+                     operations.BACKUP_DIR, operations.EXISTING_AETHER_XRAY) = previous
 
-            repository = "ghcr.io/example/aether"
-            digest = "sha256:" + "b" * 64
+    def test_existing_aether_xray_compose_prefix_targets_exact_project_and_file(self):
+        with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
+             patch.object(operations, "PROJECT_NAME", "aether-xray"), \\
+             patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", Path("/opt/aether-xray")), \\
+             patch.object(operations, "COMPOSE_FILE_PATH", Path("/opt/aether-xray/compose.yaml")):
+            command = operations._compose_prefix("x-ui", None)
+        self.assertEqual(command[:7], [
+            "docker", "compose", "--project-directory", "/opt/aether-xray",
+            "--project-name", "aether-xray", "--profile",
+        ])
+        self.assertIn("-f", command)
+        self.assertIn("/opt/aether-xray/compose.yaml", command)
+        self.assertEqual(command[-1], "panel")
 
-            policy = {
-                "aether": {
-                    "mode": "latest-stable",
-                    "github_repo": "CluvexStudio/Aether",
-                    "image_repository": repository,
-                }
-            }
-            lock = {
-                "components": {
-                    "aether": {
-                        "version": "v2.5.0",
-                        "digest": "sha256:" + "a" * 64,
-                        "image": repository + "@sha256:" + "a" * 64,
-                    },
-                    "x-ui": {
-                        "version": "v3.12.0",
-                        "image": "keep-this",
-                    },
-                }
-            }
+    def test_existing_aether_xray_snapshot_restores_external_runtime_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            repository = base / "checkout"
+            external_runtime = base / "aether-xray" / "data"
+            backups = base / "aether-xui-backups"
+            repository.mkdir()
+            for name in ("3xui", "acme", "certs"):
+                (external_runtime / name).mkdir(parents=True)
+            (external_runtime / "3xui" / "x-ui.db").write_text("old-db", encoding="utf-8")
+            (external_runtime / "acme" / "account.conf").write_text("old-acme", encoding="utf-8")
+            (external_runtime / "certs" / "panel.crt").write_text("old-cert", encoding="utf-8")
+            with patch.object(operations, "ROOT", repository), \\
+                 patch.object(operations, "RUNTIME_DIR", external_runtime), \\
+                 patch.object(operations, "BACKUP_DIR", backups), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY", True):
+                metadata = operations.create_snapshot(
+                    "x-ui",
+                    "ghcr.io/mhsanaei/3x-ui@sha256:" + "f" * 64,
+                    "unit-test",
+                )
+                self.assertEqual(metadata["roots"], ["3xui", "acme", "certs"])
+                self.assertTrue((backups / f"{metadata['backup_id']}.tar.gz").is_file())
+                (external_runtime / "3xui" / "x-ui.db").write_text("new-db", encoding="utf-8")
+                (external_runtime / "acme" / "account.conf").write_text("new-acme", encoding="utf-8")
+                (external_runtime / "certs" / "panel.crt").write_text("new-cert", encoding="utf-8")
+                operations.restore_snapshot(metadata["backup_id"])
+                self.assertEqual((external_runtime / "3xui" / "x-ui.db").read_text(), "old-db")
+                self.assertEqual((external_runtime / "acme" / "account.conf").read_text(), "old-acme")
+                self.assertEqual((external_runtime / "certs" / "panel.crt").read_text(), "old-cert")
 
-            policy_path.write_text(json.dumps(policy), encoding="utf-8")
-            lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    def test_existing_subscription_port_and_private_route_are_read_from_database(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime = Path(temp_dir)
+            database_dir = runtime / "3xui"
+            database_dir.mkdir()
+            database = database_dir / "x-ui.db"
+            with sqlite3.connect(database) as connection:
+                connection.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
+                connection.executemany(
+                    "INSERT INTO settings(key, value) VALUES (?, ?)",
+                    [("subPort", "2096"), ("webBasePath", "a" * 40)],
+                )
+            with patch.object(operations, "RUNTIME_DIR", runtime), \\
+                 patch.object(operations, "EXISTING_AETHER_XRAY", True):
+                self.assertEqual(operations.existing_xui_subscription_port(), 2096)
+                self.assertEqual(operations.existing_xui_web_base_path(), "a" * 40)
 
-            with patch.object(releases, "POLICY_FILE", policy_path), \
-                 patch.object(releases, "LOCK_FILE", lock_path), \
-                 patch.object(
-                     releases, "latest_stable_tag",
-                     return_value=("v2.6.0", "https://github.com/CluvexStudio/Aether/releases/tag/v2.6.0")
-                 ) as latest, \
-                 patch.object(releases, "resolve_digest", return_value=digest) as resolve:
-                candidate = releases.collect()
 
-            latest.assert_called_once_with("CluvexStudio/Aether")
-            resolve.assert_called_once_with(repository, "v2.6.0")
-
-            self.assertEqual(candidate["components"]["aether"]["version"], "v2.6.0")
-            self.assertEqual(candidate["components"]["aether"]["digest"], digest)
-            self.assertEqual(
-                candidate["components"]["aether"]["image"],
-                repository + "@" + digest,
-            )
-            self.assertEqual(
-                candidate["components"]["x-ui"],
-                lock["components"]["x-ui"],
-            )
-    def test_collect_pinned_policy_uses_configured_tag(self):
+    def test_existing_container_scope_requires_exact_compose_identity_and_mounts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            policy_path = root / "policy.json"
-            lock_path = root / "lock.json"
-
-            repository = "ghcr.io/example/aether"
-            digest = "sha256:" + "c" * 64
-
-            policy = {
-                "aether": {
-                    "mode": "pinned",
-                    "github_repo": "CluvexStudio/Aether",
-                    "image_repository": repository,
-                    "tag": "v2.5.0",
-                }
+            data = root / "aether-xray" / "data"
+            mounts = {
+                data / "3xui": "/etc/x-ui",
+                data / "acme": "/root/.acme.sh",
+                data / "certs": "/root/cert",
             }
-            lock = {"components": {"aether": {"version": "v2.4.0"}}}
+            container = {
+                "Config": {"Labels": {
+                    "com.docker.compose.project": "aether-xray",
+                    "com.docker.compose.service": "x-ui",
+                    "com.docker.compose.project.working_dir": str(root / "aether-xray"),
+                    "com.docker.compose.project.config_files": str(root / "aether-xray" / "compose.yaml"),
+                }},
+                "Mounts": [
+                    {"Type": "bind", "Source": str(source), "Destination": target}
+                    for source, target in mounts.items()
+                ],
+                "HostConfig": {"NetworkMode": "host"},
+            }
+            with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
+                 patch.object(operations, "PROJECT_NAME", "aether-xray"), \\
+                 patch.object(operations, "RUNTIME_DIR", data), \\
+                 patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", root / "aether-xray"), \\
+                 patch.object(operations, "COMPOSE_FILE_PATH", root / "aether-xray" / "compose.yaml"):
+                operations.validate_container_scope("x-ui", container)
+                container["Config"]["Labels"]["com.docker.compose.project.config_files"] = str(root / "wrong.yaml")
+                with self.assertRaises(operations.OperationsError):
+                    operations.validate_container_scope("x-ui", container)
 
-            policy_path.write_text(json.dumps(policy), encoding="utf-8")
-            lock_path.write_text(json.dumps(lock), encoding="utf-8")
-
-            with patch.object(releases, "POLICY_FILE", policy_path), \
-                 patch.object(releases, "LOCK_FILE", lock_path), \
-                 patch.object(releases, "latest_stable_tag") as latest, \
-                 patch.object(releases, "resolve_digest", return_value=digest) as resolve:
-                candidate = releases.collect()
-
-            latest.assert_not_called()
-            resolve.assert_called_once_with(repository, "v2.5.0")
-            self.assertEqual(candidate["components"]["aether"]["version"], "v2.5.0")
-            self.assertEqual(candidate["components"]["aether"]["digest"], digest)
-    def test_collect_rejects_unknown_policy_mode(self):
+    def test_existing_compose_definition_is_read_only_and_requires_exact_mounts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            policy_path = root / "policy.json"
-            lock_path = root / "lock.json"
+            project = Path(temp_dir) / "aether-xray"
+            data = project / "data"
+            project.mkdir()
+            for name in ("3xui", "acme", "certs"):
+                (data / name).mkdir(parents=True)
+            compose_file = project / "compose.yaml"
+            compose_file.write_text("services: {}\\n", encoding="utf-8")
+            volumes = [
+                {"type": "bind", "source": str(data / "3xui"), "target": "/etc/x-ui"},
+                {"type": "bind", "source": str(data / "acme"), "target": "/root/.acme.sh"},
+                {"type": "bind", "source": str(data / "certs"), "target": "/root/cert"},
+            ]
+            resolved = {"services": {"x-ui": {
+                "container_name": "x-ui-panel",
+                "network_mode": "host",
+                "restart": "unless-stopped",
+                "volumes": volumes,
+            }}}
+            result = SimpleNamespace(returncode=0, stdout=json.dumps(resolved), stderr="")
+            with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
+                 patch.object(operations, "RUNTIME_DIR", data), \\
+                 patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", project), \\
+                 patch.object(operations, "COMPOSE_FILE_PATH", compose_file), \\
+                 patch.object(operations.subprocess, "run", return_value=result) as run:
+                operations.verify_existing_aether_xray_compose_definition()
+                command = run.call_args.args[0]
+                self.assertIn("--project-name", command)
+                self.assertIn("aether-xray", command)
+                self.assertIn(str(compose_file), command)
+                self.assertEqual(run.call_args.kwargs["cwd"], project)
+                resolved["services"]["x-ui"]["volumes"].pop()
+                run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(resolved), stderr="")
+                with self.assertRaises(operations.OperationsError):
+                    operations.verify_existing_aether_xray_compose_definition()
 
-            policy = {
-                "aether": {
-                    "mode": "automatic",
-                    "github_repo": "CluvexStudio/Aether",
-                    "image_repository": "ghcr.io/example/aether",
-                }
-            }
-            lock = {"components": {"aether": {"version": "v2.5.0"}}}
 
-            policy_path.write_text(json.dumps(policy), encoding="utf-8")
-            lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    def test_update_xui_existing_profile_uses_external_layout_and_database_port(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        candidate = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}}
+        backup = {"backup_id": "20261226T120000Z-x-ui-1234abcd"}
+        env_file = Path("/opt/aether-xray/.env")
+        with patch.object(operations, "EXISTING_AETHER_XRAY", True), \\
+             patch.object(operations, "EXPECTED_XUI_SUBSCRIPTION_PORT", None), \\
+             patch.object(operations, "verify_existing_aether_xray_compose_definition") as verify_compose, \\
+             patch.object(operations, "existing_xui_subscription_port", return_value=2096) as read_port, \\
+             patch.object(operations.stack, "render") as render, \\
+             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \\
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \\
+             patch.object(operations, "inspect_container", return_value=container), \\
+             patch.object(operations, "_verify_started_xui") as health, \\
+             patch.object(operations, "env_file_for", return_value=env_file), \\
+             patch.object(operations, "confirm"), \\
+             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \\
+             patch.object(operations, "run_compose") as compose, \\
+             patch.object(operations, "create_snapshot", return_value=backup), \\
+             patch.object(operations, "write_metadata") as metadata, \\
+             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+            result = operations.cmd_update_xui(SimpleNamespace(yes=True))
+        self.assertEqual(result, 0)
+        verify_compose.assert_called_once()
+        read_port.assert_called_once()
+        render.assert_not_called()
+        self.assertEqual(health.call_count, 2)
+        self.assertEqual(compose.call_count, 3)
+        self.assertEqual(compose.call_args_list[0].args[0], "x-ui")
+        self.assertEqual(compose.call_args_list[1].args[1][:2], ["stop", "x-ui"])
+        self.assertEqual(compose.call_args_list[2].args[1][-1], "x-ui")
+        self.assertEqual(metadata.call_args.args[1]["expected_sub_port"], 2096)
 
-            with patch.object(releases, "POLICY_FILE", policy_path), \
-                 patch.object(releases, "LOCK_FILE", lock_path), \
-                 patch.object(releases, "latest_stable_tag") as latest, \
-                 patch.object(releases, "resolve_digest") as resolve:
-                with self.assertRaises(releases.ReleaseError):
-                    releases.collect()
 
-            latest.assert_not_called()
-            resolve.assert_not_called()
-
-    def test_xui_promotion_updates_only_panel_lock_after_deployment_verification(self):
+    def test_legacy_xui_promotion_uses_existing_aether_xray_verification_mode(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             lock_path = root / "versions.lock.json"
@@ -387,9 +1809,8 @@ class ReleaseTests(unittest.TestCase):
             policy_path = root / "versions.policy.json"
             repository = "ghcr.io/mhsanaei/3x-ui"
             digest = "sha256:" + "d" * 64
-            old_aether = {"version": "v2.5.0", "image": "keep-aether"}
             lock = {"components": {
-                "aether": old_aether,
+                "aether": {"version": "v2.5.0", "image": "keep-aether"},
                 "x-ui": {"repository": repository, "version": "v3.12.0",
                          "digest": "sha256:" + "a" * 64,
                          "image": repository + "@sha256:" + "a" * 64},
@@ -402,64 +1823,17 @@ class ReleaseTests(unittest.TestCase):
             lock_path.write_text(json.dumps(lock), encoding="utf-8")
             candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
             policy_path.write_text(json.dumps({"x-ui": {"github_repo": "MHSanaei/3x-ui"}}), encoding="utf-8")
-            with patch.object(releases, "ROOT", root), \
-                 patch.object(releases, "LOCK_FILE", lock_path), \
-                 patch.object(releases, "CANDIDATE_FILE", candidate_path), \
-                 patch.object(releases, "POLICY_FILE", policy_path), \
-                 patch.object(releases, "verify_xui_deployed") as verify, \
+            with patch.object(releases, "ROOT", root), \\
+                 patch.object(releases, "LOCK_FILE", lock_path), \\
+                 patch.object(releases, "CANDIDATE_FILE", candidate_path), \\
+                 patch.object(releases, "POLICY_FILE", policy_path), \\
+                 patch.object(releases, "verify_xui_deployed") as verify, \\
                  patch("builtins.input", return_value="PROMOTE x-ui"):
-                releases.promote_candidate("x-ui")
-            verify.assert_called_once_with(repository + "@" + digest)
+                releases.promote_candidate("x-ui", existing_aether_xray=True)
+            verify.assert_called_once_with(repository + "@" + digest, existing_aether_xray=True)
             result = json.loads(lock_path.read_text(encoding="utf-8"))
             self.assertEqual(result["components"]["x-ui"]["version"], "v3.13.0")
-            self.assertEqual(result["components"]["aether"], old_aether)
-
-    def test_xui_deployment_verifier_requires_host_network_and_all_runtime_mounts(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            for relative in ("runtime/3xui", "runtime/acme", "runtime/certs"):
-                (root / relative).mkdir(parents=True)
-            image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "d" * 64
-            container = {
-                "Config": {"Image": image, "Labels": {
-                    "com.docker.compose.project": "iran-server-stack",
-                    "com.docker.compose.service": "x-ui",
-                }},
-                "State": {"Running": True},
-                "HostConfig": {"NetworkMode": "host"},
-                "Mounts": [
-                    {"Type": "bind", "Source": str(root / "runtime/3xui"), "Destination": "/etc/x-ui"},
-                    {"Type": "bind", "Source": str(root / "runtime/acme"), "Destination": "/root/.acme.sh"},
-                    {"Type": "bind", "Source": str(root / "runtime/certs"), "Destination": "/root/cert"},
-                ],
-            }
-            inspect = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
-            health = SimpleNamespace(returncode=0, stdout="x-ui: HEALTHY", stderr="")
-            with patch.object(releases, "ROOT", root), \
-                 patch.object(releases.subprocess, "run", side_effect=[inspect, health]) as run:
-                releases.verify_xui_deployed(image)
-            self.assertEqual(run.call_count, 2)
-
-    def test_xui_deployment_verifier_rejects_non_host_network(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "d" * 64
-            container = {
-                "Config": {"Image": image, "Labels": {
-                    "com.docker.compose.project": "iran-server-stack",
-                    "com.docker.compose.service": "x-ui",
-                }},
-                "State": {"Running": True},
-                "HostConfig": {"NetworkMode": "bridge"},
-                "Mounts": [],
-            }
-            inspect = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
-            with patch.object(releases, "ROOT", root), \
-                 patch.object(releases.subprocess, "run", return_value=inspect) as run:
-                with self.assertRaises(releases.ReleaseError):
-                    releases.verify_xui_deployed(image)
-            self.assertEqual(run.call_count, 1)
-
+            self.assertEqual(result["components"]["aether"], lock["components"]["aether"])
 
 if __name__ == "__main__":
     unittest.main()
