@@ -392,8 +392,10 @@ def exercise_real_panel_release_rollback(checkout: Path, deployed_image: str) ->
         if safety_db_file is None or safety_acme_file is None or safety_cert_file is None:
             raise RuntimeError("Pre-rollback safety snapshot omitted panel runtime state")
         safety_db_path = checkout / "ci-panel-pre-rollback-verify.db"
-        safety_db_path.write_bytes(safety_db_file.read())
         try:
+            write_archived_sqlite_database(
+                archive, "runtime/3xui/x-ui.db", safety_db_path
+            )
             with sqlite_connection(
                 f"file:{safety_db_path}?mode=ro", uri=True, timeout=5
             ) as db:
@@ -401,9 +403,12 @@ def exercise_real_panel_release_rollback(checkout: Path, deployed_image: str) ->
                     "SELECT value FROM settings WHERE key = ?", (database_key,)
                 ).fetchall()
             if safety_sentinel != [(database_candidate,)]:
-                raise RuntimeError("Pre-rollback safety snapshot did not capture candidate SQLite state")
+                raise RuntimeError(
+                    "Pre-rollback safety snapshot did not capture candidate SQLite state "
+                    f"(found {safety_sentinel!r})"
+                )
         finally:
-            safety_db_path.unlink(missing_ok=True)
+            remove_sqlite_inspection_files(safety_db_path)
         if safety_acme_file.read().decode("utf-8") != "acme-state-created-by-panel-candidate\n":
             raise RuntimeError("Pre-rollback safety snapshot omitted candidate ACME state")
         if safety_cert_file.read().decode("utf-8") != "certificate-state-created-by-panel-candidate\n":
