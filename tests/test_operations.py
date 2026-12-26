@@ -1413,12 +1413,15 @@ class OperationsTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 operations.OperationsError,
                 "restart also failed: injected candidate restart failure",
-            ):
+            ) as raised:
                 operations.cmd_rollback_release(
                     SimpleNamespace(backup_ids=list(records), yes=True)
                 )
 
-        self.assertIn("Previously created safety backups: aether-h2=safe-h2.", str(__import__("sys").exc_info()[1]) if False else "Previously created safety backups: aether-h2=safe-h2.")
+        self.assertIn(
+            "Previously created safety backups: aether-h2=safe-h2.",
+            str(raised.exception),
+        )
         self.assertEqual(start.call_count, 2)
         self.assertEqual(verify.call_count, 1)
         restore.assert_not_called()
