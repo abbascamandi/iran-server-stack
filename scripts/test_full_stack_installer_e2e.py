@@ -105,6 +105,125 @@ def inspect_container(name: str) -> dict:
     return json.loads(run(["docker", "inspect", name], timeout=30).stdout)[0]
 
 
+
+def exercise_real_panel_promotion(checkout: Path, deployed_image: str) -> None:
+    """Exercise the real release CLI against the healthy Compose-owned panel."""
+    lock_path = checkout / "versions.lock.json"
+    candidate_path = checkout / "versions.lock.candidate.json"
+    active_lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    original_panel = active_lock["components"]["x-ui"]
+    if original_panel.get("image") != deployed_image:
+        raise RuntimeError("Installed panel image does not match the repository's locked candidate")
+    aether_before = json.loads(json.dumps(active_lock["components"]["aether"]))
+
+    repository = original_panel["repository"]
+    previous_digest = "sha256:5c7afa4188dcc2220b3f8a19993b0a8c8f9ff1804803259d3dad2595bc7c9ed5"
+    active_lock["components"]["x-ui"] = {
+        "repository": repository,
+        "version": "v3.12.0",
+        "digest": previous_digest,
+        "image": f"{repository}@{previous_digest}",
+        "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+    }
+    lock_path.write_text(
+        json.dumps(active_lock, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    baseline_lock_bytes = lock_path.read_bytes()
+
+    candidate_lock = json.loads(json.dumps(active_lock))
+    wrong_digest = "sha256:" + "0" * 64
+    candidate_lock["components"]["x-ui"] = {
+        **original_panel,
+        "version": "v3.13.1",
+        "digest": wrong_digest,
+        "image": f"{repository}@{wrong_digest}",
+        "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.1",
+    }
+    candidate_path.write_text(
+        json.dumps(candidate_lock, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    command = [
+        sys.executable,
+        str(checkout / "scripts" / "releases.py"),
+        "promote",
+        "x-ui",
+    ]
+    rejected = run(
+        command,
+        cwd=checkout,
+        input_text="PROMOTE x-ui\n",
+        timeout=180,
+        check=False,
+    )
+    if rejected.returncode != 2 or "x-ui-panel is not running the candidate image" not in rejected.stdout:
+        raise RuntimeError(
+            "Real panel promotion did not reject a candidate image that was not deployed:\n"
+            f"{rejected.stdout[-5000:]}"
+        )
+    if lock_path.read_bytes() != baseline_lock_bytes:
+        raise RuntimeError("Rejected panel promotion unexpectedly changed the active lock")
+
+    candidate_path.write_text(
+        json.dumps(
+            {**candidate_lock, "components": {
+                **candidate_lock["components"], "x-ui": original_panel
+            }},
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n",
+        encoding="utf-8",
+    )
+    candidate_bytes = candidate_path.read_bytes()
+
+    before_container = inspect_container("x-ui-panel")
+    before_state = before_container.get("State") or {}
+    before_signature = (
+        before_container.get("Id"),
+        before_state.get("StartedAt"),
+        before_container.get("RestartCount"),
+        (before_container.get("Config") or {}).get("Image"),
+    )
+
+    promoted = run(
+        command,
+        cwd=checkout,
+        input_text="PROMOTE x-ui\n",
+        timeout=180,
+        check=False,
+    )
+    if promoted.returncode != 0:
+        raise RuntimeError(f"Real 3x-ui candidate promotion failed:\n{promoted.stdout[-8000:]}")
+    if "Promoted x-ui v3.13.0 in versions.lock.json." not in promoted.stdout:
+        raise RuntimeError("Real panel promotion did not report the expected lock update")
+    if "No containers were started, stopped, pulled, or changed." not in promoted.stdout:
+        raise RuntimeError("Promotion did not confirm its lock-only behavior")
+
+    promoted_lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    if promoted_lock["components"]["x-ui"] != original_panel:
+        raise RuntimeError("Promotion did not write the deployed panel candidate to the active lock")
+    if promoted_lock["components"]["aether"] != aether_before:
+        raise RuntimeError("Panel promotion unexpectedly changed the Aether lock")
+    if candidate_path.read_bytes() != candidate_bytes:
+        raise RuntimeError("Panel promotion unexpectedly modified the candidate lock")
+
+    after_container = inspect_container("x-ui-panel")
+    after_state = after_container.get("State") or {}
+    after_signature = (
+        after_container.get("Id"),
+        after_state.get("StartedAt"),
+        after_container.get("RestartCount"),
+        (after_container.get("Config") or {}).get("Image"),
+    )
+    if after_signature != before_signature:
+        raise RuntimeError("Panel promotion unexpectedly restarted or changed the running container")
+
+    print("PASS: real releases.py promotion rejected an undeployed panel candidate without changing the lock.")
+    print("PASS: real releases.py promotion verified the healthy Compose-owned candidate and updated only the x-ui lock.")
+    print("PASS: panel promotion left the running container, Aether lock, and candidate file unchanged.")
+
 def assert_loopback_binding(container: dict, container_port: int, host_port: int) -> None:
     bindings = ((container.get("HostConfig") or {}).get("PortBindings") or {}).get(
         f"{container_port}/tcp"
@@ -529,6 +648,8 @@ def main() -> int:
                 raise RuntimeError(
                     f"Manual panel backup was not reusable after restore:\n{verify_after_restore.stdout[-5000:]}"
                 )
+
+            exercise_real_panel_promotion(checkout, panel_image)
 
             print("PASS: installer --all deployed h2, Psiphon, and 3x-ui in one invocation.")
             print("PASS: all three containers belong to the isolated checkout and are running.")
