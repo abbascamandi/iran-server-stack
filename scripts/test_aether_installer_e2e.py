@@ -102,7 +102,7 @@ def main() -> int:
             )
             if install.returncode != 0:
                 raise RuntimeError(
-                    f"installer.py exited with status {install.returncode}:\\n"
+                    f"installer.py exited with status {install.returncode}:\n"
                     f"{install.stdout[-6000:]}"
                 )
 
@@ -160,7 +160,7 @@ def main() -> int:
             if health.returncode != 0:
                 raise RuntimeError(
                     "Aether end-to-end health check failed; "
-                    "the SOCKS5 HTTPS/WARP contract was not verified:\\n"
+                    "the SOCKS5 HTTPS/WARP contract was not verified:\n"
                     f"{health.stdout[-6000:]}"
                 )
 
