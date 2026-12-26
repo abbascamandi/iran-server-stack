@@ -2447,6 +2447,36 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(list(backups.iterdir()), [])
 
 
+    def test_load_backup_reports_missing_metadata_as_not_found(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir) / "backups"
+            backup_dir.mkdir()
+            backup_id = "20261226T120000Z-aether-h2-1234abcd"
+            with patch.object(operations, "BACKUP_DIR", backup_dir):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    f"Backup not found: {backup_id}",
+                ):
+                    operations.load_backup(backup_id)
+
+
+    def test_load_backup_rejects_non_regular_metadata_without_reading_it(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir) / "backups"
+            backup_dir.mkdir()
+            backup_id = "20261226T120000Z-aether-h2-1234abcd"
+            metadata_path = backup_dir / f"{backup_id}.json"
+            import os
+            os.mkfifo(metadata_path)
+            with patch.object(operations, "BACKUP_DIR", backup_dir):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Backup metadata must be a regular file",
+                ):
+                    operations.load_backup(backup_id)
+            self.assertTrue(metadata_path.exists())
+
+
     def test_write_metadata_fails_closed_when_backup_directory_permissions_cannot_be_secured(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             backup_dir = Path(temp_dir) / "backups"
