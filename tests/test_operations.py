@@ -793,12 +793,18 @@ class OperationsTests(unittest.TestCase):
                         size=0,
                         isdir=lambda: True,
                         isfile=lambda: False,
+                        issym=lambda: False,
+                        islnk=lambda: False,
+                        isdev=lambda: False,
                     ),
                     SimpleNamespace(
                         name="runtime/aether/h2/state",
                         size=4,
                         isdir=lambda: False,
                         isfile=lambda: True,
+                        issym=lambda: False,
+                        islnk=lambda: False,
+                        isdev=lambda: False,
                     ),
                 ]
 
