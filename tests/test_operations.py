@@ -435,6 +435,88 @@ class OperationsTests(unittest.TestCase):
         verify.assert_called_once_with("aether-h2")
         self.assertEqual(run_compose.call_count, 2)
 
+    def test_cmd_restore_recovers_runtime_after_partial_restore_mutation(self):
+        image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
+        backup_id = "20261215T010101Z-aether-h2-1234abcd"
+        safety_id = "20261215T020202Z-aether-h2-5678abcd"
+        metadata = {
+            "backup_id": backup_id,
+            "service": "aether-h2",
+            "reason": "manual-backup",
+            "image": image,
+        }
+        running = {
+            "Config": {"Image": image},
+            "State": {"Running": True},
+        }
+        stopped = {"State": {"Running": False}}
+        env_file = Path("/tmp/.env")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_state = Path(temp_dir) / "runtime-state.txt"
+            runtime_state.write_text("original-state", encoding="utf-8")
+
+            def simulate_restore(restore_id):
+                if restore_id == backup_id:
+                    runtime_state.write_text(
+                        "partially-restored-state", encoding="utf-8"
+                    )
+                    raise RuntimeError("simulated extraction failure after mutation")
+                if restore_id == safety_id:
+                    runtime_state.write_text("original-state", encoding="utf-8")
+                    return {"backup_id": safety_id}
+                raise AssertionError(f"Unexpected backup restore: {restore_id}")
+
+            with patch.object(
+                operations, "load_backup",
+                return_value=(metadata, Path("metadata.json"), Path("backup.tar.gz")),
+            ), patch.object(
+                operations, "inspect_container",
+                side_effect=[running, running],
+            ), patch.object(
+                operations, "inspect_container_optional",
+                return_value=stopped,
+            ), patch.object(
+                operations, "env_file_for",
+                return_value=env_file,
+            ), patch.object(
+                operations, "confirm",
+            ), patch.object(
+                operations, "run_compose",
+            ) as run_compose, patch.object(
+                operations, "create_snapshot",
+                return_value={"backup_id": safety_id},
+            ) as snapshot, patch.object(
+                operations, "restore_snapshot",
+                side_effect=simulate_restore,
+            ) as restore, patch.object(
+                operations, "_start_with_image",
+            ) as start, patch.object(
+                operations, "_verify_started_service",
+            ) as verify, patch.object(
+                operations, "validate_container_scope",
+            ):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "The original safety snapshot was restored",
+                ):
+                    operations.cmd_restore_backup(
+                        SimpleNamespace(backup_id=backup_id, yes=True)
+                    )
+
+            self.assertEqual(
+                runtime_state.read_text(encoding="utf-8"),
+                "original-state",
+            )
+            snapshot.assert_called_once_with("aether-h2", image, "pre-restore")
+            self.assertEqual(
+                [call.args[0] for call in restore.call_args_list],
+                [backup_id, safety_id],
+            )
+            start.assert_called_once_with("aether-h2", image, env_file)
+            verify.assert_called_once_with("aether-h2")
+            self.assertEqual(run_compose.call_count, 2)
+
     def test_cmd_restore_recovers_safety_snapshot_when_service_start_fails(self):
         image = "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64
         backup_id = "20261215T010101Z-aether-h2-1234abcd"
