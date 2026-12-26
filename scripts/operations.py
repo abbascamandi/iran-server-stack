@@ -1999,7 +1999,10 @@ def cmd_rollback_release(args: argparse.Namespace) -> int:
                     env_files[service],
                 )
             except Exception as recovery_error:
-                recovery_errors.append(f"{service}: {recovery_error}")
+                recovery_errors.append(
+                    f"{service} (safety backup {safety_by_service[service]}): "
+                    f"{recovery_error}"
+                )
         if recovery_errors:
             print("SAFETY RECOVERY INCOMPLETE: " + " | ".join(recovery_errors), file=sys.stderr)
         print("Preserve all pre-update and pre-release-rollback backups.", file=sys.stderr)
