@@ -705,32 +705,124 @@ def cmd_backup_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def verify_archive_payloads(archive_path: Path) -> None:
-    """Read every regular file in an archive and verify its declared length."""
-    with tarfile.open(archive_path, "r:gz") as archive:
-        for member in archive.getmembers():
-            if member.isdir():
-                continue
-            if not member.isfile() or member.size < 0:
-                raise OperationsError(
-                    f"Unsupported file type in backup archive: {member.name}"
-                )
-            source = archive.extractfile(member)
-            if source is None:
-                raise OperationsError(
-                    f"Could not read backup member: {member.name}"
-                )
-            with source:
-                total = 0
-                while True:
-                    chunk = source.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-            if total != member.size:
-                raise OperationsError(
-                    f"Incomplete file in backup archive: {member.name}"
-                )
+def validate_snapshot_archive(
+    archive_path: Path,
+    service: str,
+) -> list[tarfile.TarInfo]:
+    """Validate restorable archive structure and read every file payload."""
+    expected_roots = set(_relative_roots(service))
+    required_roots = {
+        path.relative_to(ROOT).as_posix()
+        for path in required_mount_roots(service)
+    }
+
+    seen: set[str] = set()
+    member_types: dict[str, str] = {}
+
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as archive:
+            members = archive.getmembers()
+
+            for member in members:
+                raw_name = member.name
+                normalized_name = raw_name[:-1] if raw_name.endswith("/") else raw_name
+
+                if (
+                    not normalized_name
+                    or normalized_name.startswith("/")
+                    or "\\" in normalized_name
+                ):
+                    raise OperationsError("Unsafe path found in backup archive")
+
+                parts = normalized_name.split("/")
+                if any(part in {"", ".", ".."} for part in parts):
+                    raise OperationsError("Unsafe path found in backup archive")
+
+                normalized = PurePosixPath(normalized_name).as_posix()
+                if not any(
+                    normalized == root or normalized.startswith(root + "/")
+                    for root in expected_roots
+                ):
+                    raise OperationsError(
+                        f"Unexpected path in backup archive: {member.name}"
+                    )
+
+                if normalized in seen:
+                    raise OperationsError(
+                        f"Duplicate path in backup archive: {member.name}"
+                    )
+                seen.add(normalized)
+
+                if member.issym() or member.islnk() or member.isdev():
+                    raise OperationsError(
+                        f"Unsupported file type in backup archive: {member.name}"
+                    )
+
+                if not (member.isdir() or member.isfile()):
+                    raise OperationsError(
+                        f"Unsupported file type in backup archive: {member.name}"
+                    )
+
+                if member.size < 0:
+                    raise OperationsError(
+                        f"Invalid file size in backup archive: {member.name}"
+                    )
+
+                member_types[normalized] = "dir" if member.isdir() else "file"
+
+            for root in required_roots:
+                if member_types.get(root) != "dir":
+                    raise OperationsError(
+                        f"Required directory missing or invalid in backup: {root}"
+                    )
+
+            for root in expected_roots - required_roots:
+                if root in member_types and member_types[root] != "file":
+                    raise OperationsError(
+                        f"Optional file root has an invalid type: {root}"
+                    )
+
+            for path in member_types:
+                parent = PurePosixPath(path).parent
+                while parent.parts:
+                    parent_name = parent.as_posix()
+                    if member_types.get(parent_name) == "file":
+                        raise OperationsError(
+                            f"File/directory conflict in backup archive: {path}"
+                        )
+                    parent = parent.parent
+
+            for member in members:
+                if not member.isfile():
+                    continue
+                source = archive.extractfile(member)
+                if source is None:
+                    raise OperationsError(
+                        f"Could not read backup member: {member.name}"
+                    )
+
+                with source:
+                    total = 0
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+
+                if total != member.size:
+                    raise OperationsError(
+                        f"Incomplete file in backup archive: {member.name}"
+                    )
+
+    except OperationsError:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise OperationsError(
+            f"Backup archive validation failed: {exc}"
+        ) from exc
+
+    return members
+
 
 def cmd_backup_verify(args: argparse.Namespace) -> int:
     records = _backup_inventory()
@@ -745,8 +837,11 @@ def cmd_backup_verify(args: argparse.Namespace) -> int:
             failed += 1
             continue
         try:
-            verify_archive_payloads(BACKUP_DIR / metadata["archive"])
-            print(f"{backup_id}: checksum and full archive payload verified")
+            validate_snapshot_archive(
+                BACKUP_DIR / metadata["archive"],
+                metadata["service"],
+            )
+            print(f"{backup_id}: checksum, archive structure and full payload verified")
         except (tarfile.TarError, OSError, EOFError, OperationsError) as exc:
             print(f"{backup_id}: INVALID archive ({exc})")
             failed += 1
@@ -942,124 +1037,9 @@ def restore_snapshot(backup_id: str) -> dict[str, Any]:
     metadata, _, archive_path = load_backup(backup_id)
     service = metadata["service"]
     expected_roots = set(_relative_roots(service))
-    required_roots = {
-        path.relative_to(ROOT).as_posix()
-        for path in required_mount_roots(service)
-    }
-
-    seen: set[str] = set()
-    member_types: dict[str, str] = {}
-
-    # Phase 1: Validate the complete archive before deleting anything.
-    try:
-        with tarfile.open(archive_path, mode="r:gz") as archive:
-            members = archive.getmembers()
-
-            for member in members:
-                raw_name = member.name
-                normalized_name = raw_name[:-1] if raw_name.endswith("/") else raw_name
-
-                if (
-                    not normalized_name
-                    or normalized_name.startswith("/")
-                    or "\\" in normalized_name
-                ):
-                    raise OperationsError("Unsafe path found in backup archive")
-
-                parts = normalized_name.split("/")
-                if any(part in {"", ".", ".."} for part in parts):
-                    raise OperationsError("Unsafe path found in backup archive")
-
-                pure = PurePosixPath(normalized_name)
-                normalized = pure.as_posix()
-
-                if not any(
-                    normalized == root or normalized.startswith(root + "/")
-                    for root in expected_roots
-                ):
-                    raise OperationsError(
-                        f"Unexpected path in backup archive: {member.name}"
-                    )
-
-                if normalized in seen:
-                    raise OperationsError(
-                        f"Duplicate path in backup archive: {member.name}"
-                    )
-                seen.add(normalized)
-
-                if member.issym() or member.islnk() or member.isdev():
-                    raise OperationsError(
-                        f"Unsupported file type in backup archive: {member.name}"
-                    )
-
-                if not (member.isdir() or member.isfile()):
-                    raise OperationsError(
-                        f"Unsupported file type in backup archive: {member.name}"
-                    )
-
-                if member.size < 0:
-                    raise OperationsError(
-                        f"Invalid file size in backup archive: {member.name}"
-                    )
-
-                member_types[normalized] = (
-                    "dir" if member.isdir() else "file"
-                )
-
-            # Every required mount root must exist as a directory.
-            for root in required_roots:
-                if member_types.get(root) != "dir":
-                    raise OperationsError(
-                        f"Required directory missing or invalid in backup: {root}"
-                    )
-
-            # Optional roots, such as an Aether env file, must be regular files.
-            for root in expected_roots - required_roots:
-                if root in member_types and member_types[root] != "file":
-                    raise OperationsError(
-                        f"Optional file root has an invalid type: {root}"
-                    )
-
-            # A file cannot also be an ancestor directory of another member.
-            for path, kind in member_types.items():
-                parent = PurePosixPath(path).parent
-                while parent.parts:
-                    parent_name = parent.as_posix()
-                    if member_types.get(parent_name) == "file":
-                        raise OperationsError(
-                            f"File/directory conflict in backup archive: {path}"
-                        )
-                    parent = parent.parent
-
-            # Read every regular file completely before touching runtime data.
-            for member in members:
-                if not member.isfile():
-                    continue
-                source = archive.extractfile(member)
-                if source is None:
-                    raise OperationsError(
-                        f"Could not read backup member: {member.name}"
-                    )
-
-                with source:
-                    total = 0
-                    while True:
-                        chunk = source.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-
-                if total != member.size:
-                    raise OperationsError(
-                        f"Incomplete file in backup archive: {member.name}"
-                    )
-
-    except OperationsError:
-        raise
-    except (tarfile.TarError, OSError, EOFError) as exc:
-        raise OperationsError(
-            f"Backup archive validation failed: {exc}"
-        ) from exc
+    # The shared validator finishes all structural and payload checks before
+    # restore considers changing any existing runtime data.
+    members = validate_snapshot_archive(archive_path, service)
 
     # Check capacity before deleting any current runtime data. The existing roots
     # are counted as reclaimable space because extraction starts only after removal.
