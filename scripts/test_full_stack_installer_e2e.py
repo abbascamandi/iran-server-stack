@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 import os
 import re
 import shutil
@@ -118,6 +119,17 @@ def assert_loopback_binding(container: dict, container_port: int, host_port: int
         )
 
 
+@contextmanager
+def sqlite_connection(*args, **kwargs):
+    """Use SQLite's transaction context and always close the underlying connection."""
+    connection = sqlite3.connect(*args, **kwargs)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
 def wait_for_panel_health(checkout: Path, timeout: int = 120) -> str:
     command = [
         sys.executable,
@@ -221,7 +233,7 @@ def main() -> int:
 
             database = checkout / "runtime" / "3xui" / "x-ui.db"
             try:
-                with sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=5) as db:
+                with sqlite_connection(f"file:{database}?mode=ro", uri=True, timeout=5) as db:
                     rows = db.execute(
                         "SELECT value FROM settings WHERE key='subPort' ORDER BY id"
                     ).fetchall()
@@ -285,7 +297,7 @@ def main() -> int:
             acme_sentinel.write_text("acme-before-manual-backup\n", encoding="utf-8")
             cert_sentinel.write_text("certificate-before-manual-backup\n", encoding="utf-8")
 
-            with sqlite3.connect(database, timeout=10) as db:
+            with sqlite_connection(database, timeout=10) as db:
                 db.execute(
                     "INSERT INTO settings(key, value) VALUES (?, ?)",
                     (database_sentinel_key, database_sentinel_original),
@@ -358,7 +370,7 @@ def main() -> int:
             extracted_db_path = checkout / "ci-manual-backup-verify.db"
             extracted_db_path.write_bytes(archived_db_bytes)
             try:
-                with sqlite3.connect(
+                with sqlite_connection(
                     f"file:{extracted_db_path}?mode=ro", uri=True, timeout=5
                 ) as archived_db_connection:
                     archived_sentinel = archived_db_connection.execute(
@@ -392,7 +404,7 @@ def main() -> int:
 
             # Change the SQLite setting and both mounted external roots; also
             # create post-backup files that must disappear after restoration.
-            with sqlite3.connect(database, timeout=10) as db:
+            with sqlite_connection(database, timeout=10) as db:
                 db.execute(
                     "UPDATE settings SET value = ? WHERE key = ?",
                     (database_sentinel_mutated, database_sentinel_key),
@@ -435,7 +447,7 @@ def main() -> int:
             if (restored_panel.get("Config") or {}).get("Image") != panel_image:
                 raise RuntimeError("Manual restore unexpectedly changed the panel image")
             wait_for_panel_health(checkout)
-            with sqlite3.connect(
+            with sqlite_connection(
                 f"file:{database}?mode=ro", uri=True, timeout=5
             ) as db:
                 restored_sentinel = db.execute(
@@ -486,7 +498,7 @@ def main() -> int:
             safety_db_path = checkout / "ci-pre-restore-panel-verify.db"
             safety_db_path.write_bytes(safety_db_bytes)
             try:
-                with sqlite3.connect(
+                with sqlite_connection(
                     f"file:{safety_db_path}?mode=ro", uri=True, timeout=5
                 ) as safety_db_connection:
                     safety_sentinel = safety_db_connection.execute(
