@@ -30,11 +30,13 @@ def run(
     *,
     cwd: Path | None = None,
     timeout: int = 90,
+    input_text: str | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
         command,
         cwd=cwd,
+        input=input_text,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -212,6 +214,7 @@ def main() -> int:
                     "h2",
                 ],
                 cwd=checkout,
+                input_text="DEPLOY h2\n",
                 timeout=600,
                 check=False,
             )
