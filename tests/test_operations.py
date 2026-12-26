@@ -1925,6 +1925,77 @@ class PanelHealthTests(unittest.TestCase):
                 )
         inventory.assert_not_called()
 
+    def test_restore_uses_open_archive_if_path_is_replaced_after_validation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            data.mkdir(parents=True)
+            existing = data / "state.txt"
+            existing.write_text("old-state", encoding="utf-8")
+
+            backup_dir = root / "backups"
+            backup_dir.mkdir()
+            archive_path = backup_dir / "synthetic.tar.gz"
+
+            def write_archive(path, content):
+                source = root / ("source-" + content)
+                source.mkdir()
+                (source / "state.txt").write_text(content, encoding="utf-8")
+                with tarfile.open(path, "w:gz") as archive:
+                    archive.add(source, arcname="runtime/aether/h2")
+
+            write_archive(archive_path, "original-archive")
+            metadata = {
+                "backup_id": "synthetic-backup",
+                "service": "aether-h2",
+                "archive_sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+            }
+            original_validator = operations.validate_snapshot_archive
+
+            def validate_then_replace_path(archive, service, *, archive_file=None):
+                members = original_validator(
+                    archive,
+                    service,
+                    archive_file=archive_file,
+                )
+                replacement = root / "replacement.tar.gz"
+                write_archive(replacement, "replacement-archive")
+                os.replace(replacement, archive_path)
+                return members
+
+            with (
+                patch.object(operations, "ROOT", root),
+                patch.object(operations, "RUNTIME_DIR", runtime),
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(
+                    operations,
+                    "load_backup",
+                    return_value=(metadata, backup_dir / "synthetic.json", archive_path),
+                ),
+                patch.object(
+                    operations,
+                    "validate_snapshot_archive",
+                    side_effect=validate_then_replace_path,
+                ),
+            ):
+                operations.restore_snapshot("synthetic-backup")
+
+            self.assertEqual(
+                existing.read_text(encoding="utf-8"),
+                "original-archive",
+            )
+            with tarfile.open(archive_path, "r:gz") as replacement_archive:
+                replacement_member = replacement_archive.extractfile(
+                    "runtime/aether/h2/state.txt"
+                )
+                self.assertIsNotNone(replacement_member)
+                with replacement_member:
+                    self.assertEqual(
+                        replacement_member.read().decode("utf-8"),
+                        "replacement-archive",
+                    )
+
     def test_restore_snapshot_refuses_low_space_before_removing_runtime(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
