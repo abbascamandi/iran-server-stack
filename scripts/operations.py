@@ -1933,6 +1933,15 @@ def cmd_rollback_release(args: argparse.Namespace) -> int:
             safety_by_service[service] = safety_backup_id
 
         except Exception as snapshot_error:
+            preserved_safety = ", ".join(
+                f"{name}={backup_id}"
+                for name, backup_id in safety_by_service.items()
+            )
+            preserve_note = (
+                f" Previously created safety backups: {preserved_safety}."
+                if preserved_safety
+                else " Preserve all existing backups."
+            )
             try:
                 _start_with_image(service, candidate_ref, env_file)
                 _verify_started_aether(service)
@@ -1940,14 +1949,15 @@ def cmd_rollback_release(args: argparse.Namespace) -> int:
                 raise OperationsError(
                     f"Safety snapshot failed for {service}: {snapshot_error}; "
                     f"restart also failed: {restart_error}. "
-                    "No previous-release data was restored. "
-                    "Preserve all existing backups."
+                    "No previous-release data was restored."
+                    f"{preserve_note}"
                 ) from snapshot_error
 
             raise OperationsError(
                 f"Safety snapshot failed for {service}: {snapshot_error}. "
                 f"{service} was restarted on the candidate image; "
                 "no previous-release data was restored."
+                f"{preserve_note}"
             ) from snapshot_error
 
         try:
