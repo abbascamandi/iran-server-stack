@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import tarfile
 import json
 import sys
@@ -2445,6 +2446,24 @@ class PanelHealthTests(unittest.TestCase):
             require_space.assert_not_called()
             self.assertTrue(backups.is_dir())
             self.assertEqual(list(backups.iterdir()), [])
+
+
+    def test_load_backup_uses_no_follow_when_opening_metadata(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir) / "backups"
+            backup_dir.mkdir()
+            backup_id = "20261226T120000Z-aether-h2-1234abcd"
+            metadata_path = backup_dir / f"{backup_id}.json"
+            metadata_path.write_text("{}", encoding="utf-8")
+            with (
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(operations.os, "open", wraps=os.open) as open_file,
+            ):
+                with self.assertRaises(operations.OperationsError):
+                    operations.load_backup(backup_id)
+            flags = open_file.call_args.args[1]
+            self.assertTrue(flags & getattr(os, "O_NOFOLLOW", 0))
+            self.assertTrue(flags & getattr(os, "O_NONBLOCK", 0))
 
 
     def test_load_backup_reports_missing_metadata_as_not_found(self):

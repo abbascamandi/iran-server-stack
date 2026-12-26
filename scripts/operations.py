@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1069,14 +1070,24 @@ def load_backup(backup_id: str) -> tuple[dict[str, Any], Path, Path]:
         raise OperationsError("Backup files must not be symlinks")
     if not metadata_path.exists():
         raise OperationsError(f"Backup not found: {backup_id}")
-    if not metadata_path.is_file():
-        raise OperationsError("Backup metadata must be a regular file")
     try:
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        metadata_fd = os.open(metadata_path, flags)
     except FileNotFoundError as exc:
         raise OperationsError(f"Backup not found: {backup_id}") from exc
+    except OSError as exc:
+        raise OperationsError("Backup metadata must be a regular, non-symlink file") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(metadata_fd).st_mode):
+            raise OperationsError("Backup metadata must be a regular file")
+        with os.fdopen(metadata_fd, "r", encoding="utf-8") as handle:
+            metadata_fd = -1
+            metadata = json.load(handle)
     except json.JSONDecodeError as exc:
         raise OperationsError("Backup metadata is invalid JSON") from exc
+    finally:
+        if metadata_fd >= 0:
+            os.close(metadata_fd)
     if not isinstance(metadata, dict) or metadata.get("schema") != BACKUP_SCHEMA:
         raise OperationsError("Unsupported backup metadata schema")
     if metadata.get("backup_id") != backup_id:
