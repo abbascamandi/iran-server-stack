@@ -2470,5 +2470,24 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(list(backup_dir.iterdir()), [])
 
 
+    def test_write_metadata_rejects_symlinked_backup_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            real_dir = root / "real-backups"
+            real_dir.mkdir()
+            backup_link = root / "backups"
+            backup_link.symlink_to(real_dir, target_is_directory=True)
+            with patch.object(operations, "BACKUP_DIR", backup_link):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Backup directory must not be a symlink",
+                ):
+                    operations.write_metadata(
+                        backup_link / "synthetic-backup.json",
+                        {"synthetic": True},
+                    )
+            self.assertEqual(list(real_dir.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
