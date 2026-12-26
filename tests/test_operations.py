@@ -2285,13 +2285,16 @@ class PanelHealthTests(unittest.TestCase):
             (backup_dir / f"{retained_id}.tar.gz").write_bytes(b"retained archive")
 
             inventory = [
-                (valid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-20T00:00:00+00:00"}, None),
-                (invalid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-19T00:00:00+00:00"}, None),
-                (retained_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-21T00:00:00+00:00"}, None),
+                (valid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-20T00:00:00+00:00", "archive": f"{valid_id}.tar.gz"}, None),
+                (invalid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-19T00:00:00+00:00", "archive": f"{invalid_id}.tar.gz"}, None),
+                (retained_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-21T00:00:00+00:00", "archive": f"{retained_id}.tar.gz"}, None),
             ]
-            with patch.object(operations, "BACKUP_DIR", backup_dir), \
-                 patch.object(operations, "_backup_inventory", return_value=inventory), \
-                 patch.object(operations, "confirm") as confirm:
+            with (
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(operations, "_backup_inventory", return_value=inventory),
+                patch.object(operations, "validate_snapshot_archive", return_value=[]),
+                patch.object(operations, "confirm") as confirm,
+            ):
                 with self.assertRaisesRegex(
                     operations.OperationsError,
                     f"Refusing to prune symlinked backup: {invalid_id}",

@@ -859,9 +859,12 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
         service = metadata.get("service")
         if not isinstance(service, str):
             continue
+        archive_path = BACKUP_DIR / metadata["archive"]
+        if archive_path.is_symlink():
+            raise OperationsError(f"Refusing to prune symlinked backup: {backup_id}")
         try:
-            validate_snapshot_archive(BACKUP_DIR / metadata["archive"], service)
-        except (KeyError, OperationsError, OSError, tarfile.TarError, EOFError) as exc:
+            validate_snapshot_archive(archive_path, service)
+        except (OperationsError, OSError, tarfile.TarError, EOFError) as exc:
             print(f"Protecting invalid manual backup {backup_id}; it does not count toward retention: {exc}")
             continue
         by_service.setdefault(service, []).append((backup_id, metadata))
