@@ -357,6 +357,10 @@ def validate_container_scope(service: str, container: dict[str, Any], *, require
         raise OperationsError(f"Refusing to operate on {service}: unexpected host bind mount detected")
     if service == "x-ui" and require_host_network and (container.get("HostConfig") or {}).get("NetworkMode") != "host":
         raise OperationsError("Refusing to operate on x-ui: container is not using the expected host network")
+    if service == "x-ui" and EXISTING_AETHER_XRAY:
+        restart_policy = (container.get("HostConfig") or {}).get("RestartPolicy") or {}
+        if restart_policy.get("Name") != "unless-stopped":
+            raise OperationsError("Refusing to operate on x-ui: running container restart policy is not unless-stopped")
     if service.startswith("aether-"):
         instance_id = _service_id(service)
         instance = next((item for item in stack.load_instances() if item["id"] == instance_id), None)
@@ -2191,13 +2195,13 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
         raise OperationsError("Running 3x-ui image does not match the active lock; refusing an untracked upgrade")
     validate_image_for_service(service, previous_image)
     _verify_started_xui()
-    preservation_baseline = (
+    preservation_preflight = (
         xui_data_preservation_manifest(RUNTIME_DIR / "3xui" / "x-ui.db")
         if EXISTING_AETHER_XRAY else None
     )
-    if EXISTING_AETHER_XRAY and new_version == "v3.13.0" and preservation_baseline is not None:
-        xdrive_count = int(preservation_baseline.get("xdrive_inbound_count", 0))
-        xmc_count = int(preservation_baseline.get("xmc_mask_inbound_count", 0))
+    if EXISTING_AETHER_XRAY and new_version == "v3.13.0" and preservation_preflight is not None:
+        xdrive_count = int(preservation_preflight.get("xdrive_inbound_count", 0))
+        xmc_count = int(preservation_preflight.get("xmc_mask_inbound_count", 0))
         if xdrive_count or xmc_count:
             raise OperationsError(
                 "3x-ui v3.13.0 changes the XDRIVE/xmc wire format. "
@@ -2223,6 +2227,20 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
                 print(f"Could not verify/restart x-ui after stop failure: {recovery_error}", file=sys.stderr)
             raise
         try:
+            preservation_baseline = None
+            if EXISTING_AETHER_XRAY:
+                # Re-read after the panel stops so changes during image pull are included.
+                preservation_baseline = xui_data_preservation_manifest(
+                    RUNTIME_DIR / "3xui" / "x-ui.db"
+                )
+                if new_version == "v3.13.0":
+                    stopped_xdrive = int(preservation_baseline.get("xdrive_inbound_count", 0))
+                    stopped_xmc = int(preservation_baseline.get("xmc_mask_inbound_count", 0))
+                    if stopped_xdrive or stopped_xmc:
+                        raise OperationsError(
+                            "The stopped panel database contains XDRIVE/xmc inbound(s); "
+                            "the 3x-ui v3.13.0 update was cancelled and the previous image will be restarted."
+                        )
             backup = create_snapshot(service, previous_image, "pre-update")
             backup["previous_lock"] = previous_lock
             if EXISTING_AETHER_XRAY:

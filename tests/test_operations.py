@@ -1709,7 +1709,10 @@ class PanelHealthTests(unittest.TestCase):
                     {"Type": "bind", "Source": str(source), "Destination": target}
                     for source, target in mounts.items()
                 ],
-                "HostConfig": {"NetworkMode": "host"},
+                "HostConfig": {
+                    "NetworkMode": "host",
+                    "RestartPolicy": {"Name": "unless-stopped"},
+                },
             }
             with patch.object(operations, "EXISTING_AETHER_XRAY", True), \
                  patch.object(operations, "PROJECT_NAME", "aether-xray"), \
@@ -1718,6 +1721,10 @@ class PanelHealthTests(unittest.TestCase):
                  patch.object(operations, "COMPOSE_FILE_PATH", root / "aether-xray" / "compose.yaml"):
                 operations.validate_container_scope("x-ui", container)
                 container["Config"]["Labels"]["com.docker.compose.project.config_files"] = str(root / "wrong.yaml")
+                with self.assertRaises(operations.OperationsError):
+                    operations.validate_container_scope("x-ui", container)
+                container["Config"]["Labels"]["com.docker.compose.project.config_files"] = str(root / "aether-xray" / "compose.yaml")
+                container["HostConfig"]["RestartPolicy"]["Name"] = "always"
                 with self.assertRaises(operations.OperationsError):
                     operations.validate_container_scope("x-ui", container)
 
@@ -1743,6 +1750,7 @@ class PanelHealthTests(unittest.TestCase):
             }}}
             result = SimpleNamespace(returncode=0, stdout=json.dumps(resolved), stderr="")
             with patch.object(operations, "EXISTING_AETHER_XRAY", True), \
+                 patch.object(operations, "PROJECT_NAME", "aether-xray"), \
                  patch.object(operations, "RUNTIME_DIR", data), \
                  patch.object(operations, "COMPOSE_PROJECT_DIRECTORY", project), \
                  patch.object(operations, "COMPOSE_FILE_PATH", compose_file), \
@@ -1802,7 +1810,7 @@ class PanelHealthTests(unittest.TestCase):
         self.assertEqual(metadata.call_args.args[1]["expected_sub_port"], 2096)
         self.assertEqual(metadata.call_args.args[1]["data_preservation"], {"integrity": "ok", "inbound_count": 2})
         self.assertTrue(metadata.call_args.args[1]["data_preservation_verified"])
-        preservation.assert_called_once()
+        self.assertEqual(preservation.call_count, 2)
         verify_preservation.assert_called_once_with({"integrity": "ok", "inbound_count": 2})
 
 
@@ -1944,6 +1952,8 @@ class PanelHealthTests(unittest.TestCase):
                     )
                 """)
                 connection.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
+                connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password TEXT)")
+                connection.execute("INSERT INTO users VALUES (1, 'admin', 'hash-only-test')")
                 connection.execute(
                     "INSERT INTO inbounds VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (1, "test", 1, 443, "vless",
