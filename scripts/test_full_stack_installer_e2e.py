@@ -749,7 +749,7 @@ def main() -> int:
             )
             if (
                 verify_manual_backup.returncode != 0
-                or "checksum and gzip/tar readability verified" not in verify_manual_backup.stdout
+                or "checksum and full archive payload verified" not in verify_manual_backup.stdout
             ):
                 raise RuntimeError(
                     f"Manual panel backup verification failed:\n{verify_manual_backup.stdout[-5000:]}"
