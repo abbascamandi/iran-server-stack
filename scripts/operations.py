@@ -617,26 +617,33 @@ def _relative_roots(service: str) -> list[str]:
     return [path.relative_to(ROOT).as_posix() for path in service_roots(service)]
 
 
-def sha256_file(path: Path) -> str:
-    """Hash a regular file without following symlinks or blocking on special files."""
+def _open_regular_file(path: Path, *, description: str):
+    """Open a regular file without following symlinks or blocking on special files."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         file_fd = os.open(path, flags)
     except OSError as exc:
-        raise OperationsError("File to checksum must be a regular, non-symlink file") from exc
-
+        raise OperationsError(
+            f"{description} must be a regular, non-symlink file"
+        ) from exc
     try:
         if not stat.S_ISREG(os.fstat(file_fd).st_mode):
-            raise OperationsError("File to checksum must be a regular file")
-        with os.fdopen(file_fd, "rb") as handle:
-            file_fd = -1
-            digest = hashlib.sha256()
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-            return digest.hexdigest()
+            raise OperationsError(f"{description} must be a regular file")
+        handle = os.fdopen(file_fd, "rb")
+        file_fd = -1
+        return handle
     finally:
         if file_fd >= 0:
             os.close(file_fd)
+
+
+def sha256_file(path: Path) -> str:
+    """Hash a regular file without following symlinks or blocking on special files."""
+    digest = hashlib.sha256()
+    with _open_regular_file(path, description="File to checksum") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 
@@ -735,99 +742,102 @@ def validate_snapshot_archive(
     member_types: dict[str, str] = {}
 
     try:
-        with tarfile.open(archive_path, mode="r:gz") as archive:
-            members = archive.getmembers()
+        with _open_regular_file(
+            archive_path, description="Backup archive"
+        ) as archive_file:
+            with tarfile.open(fileobj=archive_file, mode="r:gz") as archive:
+                members = archive.getmembers()
 
-            for member in members:
-                raw_name = member.name
-                normalized_name = raw_name[:-1] if raw_name.endswith("/") else raw_name
+                for member in members:
+                    raw_name = member.name
+                    normalized_name = raw_name[:-1] if raw_name.endswith("/") else raw_name
 
-                if (
-                    not normalized_name
-                    or normalized_name.startswith("/")
-                    or "\\" in normalized_name
-                ):
-                    raise OperationsError("Unsafe path found in backup archive")
+                    if (
+                        not normalized_name
+                        or normalized_name.startswith("/")
+                        or "\\" in normalized_name
+                    ):
+                        raise OperationsError("Unsafe path found in backup archive")
 
-                parts = normalized_name.split("/")
-                if any(part in {"", ".", ".."} for part in parts):
-                    raise OperationsError("Unsafe path found in backup archive")
+                    parts = normalized_name.split("/")
+                    if any(part in {"", ".", ".."} for part in parts):
+                        raise OperationsError("Unsafe path found in backup archive")
 
-                normalized = PurePosixPath(normalized_name).as_posix()
-                if not any(
-                    normalized == root or normalized.startswith(root + "/")
-                    for root in expected_roots
-                ):
-                    raise OperationsError(
-                        f"Unexpected path in backup archive: {member.name}"
-                    )
-
-                if normalized in seen:
-                    raise OperationsError(
-                        f"Duplicate path in backup archive: {member.name}"
-                    )
-                seen.add(normalized)
-
-                if member.issym() or member.islnk() or member.isdev():
-                    raise OperationsError(
-                        f"Unsupported file type in backup archive: {member.name}"
-                    )
-
-                if not (member.isdir() or member.isfile()):
-                    raise OperationsError(
-                        f"Unsupported file type in backup archive: {member.name}"
-                    )
-
-                if member.size < 0:
-                    raise OperationsError(
-                        f"Invalid file size in backup archive: {member.name}"
-                    )
-
-                member_types[normalized] = "dir" if member.isdir() else "file"
-
-            for root in required_roots:
-                if member_types.get(root) != "dir":
-                    raise OperationsError(
-                        f"Required directory missing or invalid in backup: {root}"
-                    )
-
-            for root in expected_roots - required_roots:
-                if root in member_types and member_types[root] != "file":
-                    raise OperationsError(
-                        f"Optional file root has an invalid type: {root}"
-                    )
-
-            for path in member_types:
-                parent = PurePosixPath(path).parent
-                while parent.parts:
-                    parent_name = parent.as_posix()
-                    if member_types.get(parent_name) == "file":
+                    normalized = PurePosixPath(normalized_name).as_posix()
+                    if not any(
+                        normalized == root or normalized.startswith(root + "/")
+                        for root in expected_roots
+                    ):
                         raise OperationsError(
-                            f"File/directory conflict in backup archive: {path}"
+                            f"Unexpected path in backup archive: {member.name}"
                         )
-                    parent = parent.parent
 
-            for member in members:
-                if not member.isfile():
-                    continue
-                source = archive.extractfile(member)
-                if source is None:
-                    raise OperationsError(
-                        f"Could not read backup member: {member.name}"
-                    )
+                    if normalized in seen:
+                        raise OperationsError(
+                            f"Duplicate path in backup archive: {member.name}"
+                        )
+                    seen.add(normalized)
 
-                with source:
-                    total = 0
-                    while True:
-                        chunk = source.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        total += len(chunk)
+                    if member.issym() or member.islnk() or member.isdev():
+                        raise OperationsError(
+                            f"Unsupported file type in backup archive: {member.name}"
+                        )
 
-                if total != member.size:
-                    raise OperationsError(
-                        f"Incomplete file in backup archive: {member.name}"
-                    )
+                    if not (member.isdir() or member.isfile()):
+                        raise OperationsError(
+                            f"Unsupported file type in backup archive: {member.name}"
+                        )
+
+                    if member.size < 0:
+                        raise OperationsError(
+                            f"Invalid file size in backup archive: {member.name}"
+                        )
+
+                    member_types[normalized] = "dir" if member.isdir() else "file"
+
+                for root in required_roots:
+                    if member_types.get(root) != "dir":
+                        raise OperationsError(
+                            f"Required directory missing or invalid in backup: {root}"
+                        )
+
+                for root in expected_roots - required_roots:
+                    if root in member_types and member_types[root] != "file":
+                        raise OperationsError(
+                            f"Optional file root has an invalid type: {root}"
+                        )
+
+                for path in member_types:
+                    parent = PurePosixPath(path).parent
+                    while parent.parts:
+                        parent_name = parent.as_posix()
+                        if member_types.get(parent_name) == "file":
+                            raise OperationsError(
+                                f"File/directory conflict in backup archive: {path}"
+                            )
+                        parent = parent.parent
+
+                for member in members:
+                    if not member.isfile():
+                        continue
+                    source = archive.extractfile(member)
+                    if source is None:
+                        raise OperationsError(
+                            f"Could not read backup member: {member.name}"
+                        )
+
+                    with source:
+                        total = 0
+                        while True:
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+
+                    if total != member.size:
+                        raise OperationsError(
+                            f"Incomplete file in backup archive: {member.name}"
+                        )
 
     except OperationsError:
         raise

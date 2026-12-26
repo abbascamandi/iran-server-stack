@@ -813,17 +813,21 @@ class OperationsTests(unittest.TestCase):
                 return io.BytesIO(b"bad")
 
         output = io.StringIO()
-        with (
-            patch.object(
-                operations,
-                "_backup_inventory",
-                return_value=[(backup_id, metadata, None)],
-            ),
-            patch.object(operations, "BACKUP_DIR", Path("/tmp/synthetic-backups")),
-            patch.object(operations.tarfile, "open", return_value=FakeArchive()),
-            redirect_stdout(output),
-        ):
-            result = operations.cmd_backup_verify(SimpleNamespace(backup_id=backup_id))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir)
+            archive_path = backup_dir / metadata["archive"]
+            archive_path.write_bytes(b"synthetic archive placeholder")
+            with (
+                patch.object(
+                    operations,
+                    "_backup_inventory",
+                    return_value=[(backup_id, metadata, None)],
+                ),
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(operations.tarfile, "open", return_value=FakeArchive()),
+                redirect_stdout(output),
+            ):
+                result = operations.cmd_backup_verify(SimpleNamespace(backup_id=backup_id))
 
         self.assertEqual(result, 1)
         self.assertIn("INVALID archive", output.getvalue())
@@ -2464,6 +2468,30 @@ class PanelHealthTests(unittest.TestCase):
             flags = open_file.call_args.args[1]
             self.assertTrue(flags & getattr(os, "O_NOFOLLOW", 0))
             self.assertTrue(flags & getattr(os, "O_NONBLOCK", 0))
+
+
+    def test_validate_snapshot_archive_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            target = root / "target.tar.gz"
+            link = root / "backup.tar.gz"
+            target.write_bytes(b"synthetic archive")
+            link.symlink_to(target)
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "Backup archive must be a regular, non-symlink file",
+            ):
+                operations.validate_snapshot_archive(link, "aether-h2")
+
+    def test_validate_snapshot_archive_rejects_fifo_without_blocking(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fifo = Path(temp_dir) / "backup.tar.gz"
+            os.mkfifo(fifo)
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "Backup archive must be a regular file",
+            ):
+                operations.validate_snapshot_archive(fifo, "aether-h2")
 
 
     def test_sha256_file_rejects_symlink_without_reading_target(self):
