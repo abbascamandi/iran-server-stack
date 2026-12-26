@@ -379,7 +379,11 @@ def _socks5_egress_check_once(
 def _is_transient_egress_failure(detail: str) -> bool:
     """Return True only for transport errors/temporary HTTP responses worth retrying."""
     lowered = detail.lower()
-    if "timed out" in lowered or "temporarily unavailable" in lowered:
+    if (
+        "timed out" in lowered
+        or "temporarily unavailable" in lowered
+        or "connection reset by peer" in lowered
+    ):
         return True
     if re.search(r"curl failed with exit code (?:5|6|7|18|28|35|52|55|56|92)\b", detail):
         return True

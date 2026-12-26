@@ -804,6 +804,25 @@ class OperationsTests(unittest.TestCase):
             result = operations.socks5_egress_check(1819, expected_warp)
         return result, run
 
+    def test_socks5_egress_retries_connection_reset(self):
+        with patch.object(
+            operations,
+            "_socks5_egress_check_once",
+            side_effect=[
+                (
+                    False,
+                    "curl failed with exit code 97: "
+                    "curl: (97) Recv failure: Connection reset by peer",
+                ),
+                (True, "HTTPS egress verified; warp=on"),
+            ],
+        ) as check, patch.object(operations.time, "sleep"):
+            healthy, detail = operations.socks5_egress_check(1819, "on")
+
+        self.assertTrue(healthy, detail)
+        self.assertIn("passed on attempt 2/2", detail)
+        self.assertEqual(check.call_count, 2)
+
     def test_socks5_egress_accepts_h2_warp_on(self):
         result, run = self._run_mocked_trace(
             "fl=abc\nhttp=http/2\ntls=TLSv1.3\nloc=IR\ncolo=FRA\nwarp=on",
