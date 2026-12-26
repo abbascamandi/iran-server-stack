@@ -1012,8 +1012,22 @@ def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
     }
     try:
         write_metadata(metadata_path, metadata)
-    except Exception:
-        archive_path.unlink(missing_ok=True)
+    except Exception as publication_error:
+        cleanup_errors: list[str] = []
+        # Metadata publication can fail after its atomic rename (for example,
+        # if the final permission adjustment fails). Remove both possible
+        # artifacts so an incomplete snapshot is not left looking valid.
+        for artifact in (metadata_path, archive_path):
+            try:
+                artifact.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                cleanup_errors.append(f"{artifact.name}: {cleanup_error}")
+        if cleanup_errors:
+            raise OperationsError(
+                f"Snapshot publication failed: {publication_error}. "
+                "Could not remove every incomplete snapshot artifact; preserve: "
+                + "; ".join(cleanup_errors)
+            ) from publication_error
         raise
     return metadata
 

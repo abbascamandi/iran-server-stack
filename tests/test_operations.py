@@ -2378,5 +2378,40 @@ class PanelHealthTests(unittest.TestCase):
             self.assertFalse((backup_dir / f"{candidate_id}.tar.gz").exists())
 
 
+    def test_snapshot_publication_failure_removes_published_metadata_and_archive(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            env_dir = runtime / "env"
+            data.mkdir(parents=True)
+            env_dir.mkdir(parents=True)
+            (data / "identity.dat").write_text("synthetic-state", encoding="utf-8")
+            (env_dir / "h2.env").write_text("SYNTHETIC=1\n", encoding="utf-8")
+            backups = root / "backups"
+            real_write_metadata = operations.write_metadata
+
+            def publish_then_fail(path, metadata):
+                real_write_metadata(path, metadata)
+                raise OSError("simulated post-rename permission failure")
+
+            with (
+                patch.object(operations, "ROOT", root),
+                patch.object(operations, "RUNTIME_DIR", runtime),
+                patch.object(operations, "BACKUP_DIR", backups),
+                patch.object(operations, "write_metadata", side_effect=publish_then_fail),
+            ):
+                with self.assertRaisesRegex(OSError, "post-rename permission failure"):
+                    operations.create_snapshot(
+                        "aether-h2",
+                        "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64,
+                        "unit-test",
+                    )
+
+            self.assertEqual(list(backups.glob("*.json")), [])
+            self.assertEqual(list(backups.glob("*.tar.gz")), [])
+            self.assertEqual(list(backups.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
