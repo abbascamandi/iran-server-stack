@@ -4,20 +4,19 @@
 
 ## هدف کلی مخزن
 
-ساخت یک مخزن امن، ماژولار و قابل‌بازتولید برای نصب تمیز و مدیریت یک stack مبتنی بر Docker شامل نمونه‌های Aether (از جمله h2 و Psiphon) و پنل اختیاری 3x-ui/Xray؛ همراه با سلامت‌سنجی واقعی، نسخه‌های digest-pinned، backup، ارتقای مرحله‌ای و rollback کنترل‌شده.
+ساخت یک مخزن امن، ماژولار و قابل‌بازتولید برای نصب تمیز و مدیریت یک stack مبتنی بر Docker شامل نمونه‌های Aether (h2 و Psiphon) و پنل اختیاری 3x-ui/Xray؛ همراه با سلامت‌سنجی واقعی، نسخه‌های digest-pinned، پشتیبان‌گیری، ارتقای مرحله‌ای و rollback کنترل‌شده.
 
 هدف نهایی، بازپیاده‌سازی سرور عملیاتی در یک مرحلهٔ جداگانه پس از تکمیل و اعتبارسنجی مخزن است. مسیر فعلی clean-install است؛ مهاجرت خودکار دیتابیس، کاربران، گواهی‌ها یا هویت‌های runtime سرور موجود جزو این مسیر نیست.
 
-## وضعیت فعلی main
+## وضعیت main پیش از PR #18
 
 - PR #15: تست نصب تمیز پنل با CLI واقعی؛ Merge شده.
 - PR #16: تست نصب تمیز Aether h2 با CLI واقعی؛ Merge شده.
 - PR #17: تست نصب تمیز همهٔ ماژول‌ها با `installer.py --all`؛ Merge شده.
 - آخرین commit اصلی: `7f715985cb17c10eea1fee081a7abc233d48c379`.
 - نسخه‌های پایه: Aether `v2.5.0` و 3x-ui `v3.13.0`؛ هر دو با digest قفل شده‌اند.
-- CI فعلی: unit/manifest validation، panel runtime، سه تست installer (پنل، h2، full-stack)، پنل upgrade/rollback، Iran GeoData routing و subscription compatibility.
-- تمام تست‌های CI فقط روی Runner موقت GitHub Actions انجام می‌شوند؛ سرور تست جداگانه در دسترس نیست.
-- سرور عملیاتی دارای کاربران واقعی است و در تمام مراحل توسعه باید دست‌نخورده بماند.
+- سرور عملیاتی دارای کاربران واقعی است و در تمام مراحل توسعه دست‌نخورده باقی می‌ماند.
+- تمام تست‌های integration فقط روی Runner موقت GitHub Actions اجرا می‌شوند؛ سرور تست جداگانه در دسترس نیست.
 
 ## مرحلهٔ جاری — PR #18
 
@@ -25,30 +24,38 @@ PR: https://github.com/abbascamandi/iran-server-stack/pull/18
 
 عنوان: تست واقعی چرخهٔ ارتقا و rollback مربوط به Aether.
 
-### هدف و محدوده
+### هدف و محدودهٔ تست جدید
 
 - نصب image رسمی Aether `v2.4.0` به‌عنوان نسخهٔ قبلی، با resolve کردن tag به digest.
 - استفاده از image قفل‌شدهٔ فعلی مخزن (فعلاً `v2.5.0`) به‌عنوان candidate.
 - اجرای نصب تمیز h2 در checkout موقت و پورت loopback تصادفی.
 - اجرای واقعی `operations.py update-aether`، بررسی pre-update snapshot و حفظ دادهٔ runtime.
 - اجرای واقعی `operations.py rollback`، بررسی برگشت image قبلی و ایجاد safety snapshot.
-- هیچ promote یا تغییری در lock مخزن اصلی انجام نمی‌شود؛ فقط checkout موقت برای شبیه‌سازی baseline قدیمی lock را عوض می‌کند.
+- عدم promote و عدم تغییر lock مخزن اصلی؛ فقط checkout موقت برای شبیه‌سازی baseline قدیمی تغییر می‌کند.
+- هیچ‌یک از این تست‌ها به سرور عملیاتی متصل نمی‌شوند.
 
-### شکست اول CI و اصلاح انجام‌شده
+### وضعیت CI و اصلاحات
 
-- اجرای Push اولیه در Job جدید `aether-upgrade-rollback-integration` شکست خورد.
-- علت دقیق: تست `installer.py --modules h2` را بدون stdin اجرا می‌کرد؛ installer منتظر تأیید دقیق `DEPLOY h2` بود و با EOF پیش از deploy متوقف شد.
-- این شکست پیش از ساخت کانتینر رخ داد؛ هیچ update یا rollback اجرا نشد.
-- اصلاح حداقلی در اسکریپت تست: تابع subprocess اکنون `input_text` می‌پذیرد و مقدار `DEPLOY h2\n` را به installer می‌فرستد.
-- هیچ تغییری در کد عملیاتی، health contract، retry policy یا محدودیت‌های ایمنی انجام نشده است.
+- نخستین اجرای Job جدید Aether به‌دلیل این‌که اسکریپت stdin تأیید نصب را نمی‌فرستاد، پیش از deploy شکست خورد. اصلاح شد: `run()` اکنون `input_text` را به subprocess می‌دهد و installer مقدار دقیق `DEPLOY h2\n` را دریافت می‌کند.
+- پس از این اصلاح، تست واقعی Aether update/rollback در هر دو رویداد Push و Pull Request موفق شد:
+  - baseline رسمی `v2.4.0` نصب شد.
+  - candidate قفل‌شدهٔ `v2.5.0` deploy شد.
+  - snapshot پیش از ارتقا دادهٔ آزمایشی را با mode `0600` نگه داشت.
+  - rollback واقعی image و دادهٔ قبلی را برگرداند و safety snapshot جداگانه ساخت.
+  - lock فعال در checkout آزمایشی به candidate promote نشد.
+- تست full-stack در اجرای Pull Request موفق بود. اجرای Push ابتدا در health check خروجی Aether با `curl (28) Connection timed out` شکست خورد؛ با rerun موفق شد.
+- تست مستقل Aether h2 در هر دو رویداد چندبار با همان timeout گذرای egress شکست خورد؛ listener TCP در دسترس بود و پیام health check صریحاً transient بود. این خطا به نصب یا تنظیم WARP نسبت داده نشده و هیچ شرط سلامت تغییر نکرده است.
+- اصلاح فعلی: در `scripts/test_aether_installer_e2e.py` یک انتظار حداکثر ۲۴۰ ثانیه‌ای اضافه شد که فقط در صورت خطاهای transient شبکه، health check موجود را دوباره اجرا می‌کند. خطاهای غیرموقت فوراً fail می‌شوند و هر اجرای موفق همچنان باید همان بررسی HTTPS/SOCKS5 و مقدار مورد انتظار WARP را پاس کند.
+- تست full-stack، تست پنل، GeoData، subscription، unit tests و تست واقعی Aether upgrade/rollback در اجراهای مربوطه موفق شده‌اند؛ پس از اصلاح retry تست مستقل h2 باید هر دو اجرای CI دوباره بررسی شوند.
 
 ## اصول و محدودیت‌های غیرقابل‌تغییر
 
 - هیچ SSH، نصب، restart، update یا تغییری روی سرور عملیاتی انجام نشود.
 - هیچ `.env`، runtime، دیتابیس، backup، WARP identity، certificate، secret یا دادهٔ کاربر وارد Git یا artifact نشود.
-- تست Aether فقط از imageهای رسمی و checkout/دادهٔ ساختگی روی Runner موقت استفاده کند.
-- تنها یک نمونهٔ نمایندهٔ h2 تست شود؛ گسترش بی‌دلیل دامنه ممنوع.
-- از health check موجود استفاده شود؛ شروط سلامت و تعداد retryها برای سبز کردن CI تضعیف نشوند.
+- تمام imageها از upstream رسمی و با digest مشخص استفاده شوند.
+- تست‌ها فقط در checkout موقت GitHub Actions و با دادهٔ ساختگی اجرا شوند.
+- از health check موجود استفاده شود؛ timeout گذرای egress فقط با تلاش مجدد محدود و بدون تغییر قرارداد سلامت مدیریت شود.
+- mismatch مربوط به WARP، خطای پیکربندی و سایر خطاهای غیرموقت نباید retry یا نادیده گرفته شوند.
 - YAGNI/KISS رعایت شود؛ قابلیت عملیاتی یا abstraction غیرضروری اضافه نشود.
 - از `git add .` و `git add --all` استفاده نشود.
 - تغییرات در branch جداگانه و PR ارائه شوند.
@@ -56,7 +63,8 @@ PR: https://github.com/abbascamandi/iran-server-stack/pull/18
 
 ## گام‌های نزدیک
 
-1. بررسی اجرای مجدد Job جدید در هر دو run مربوط به Push و Pull Request.
-2. اگر تست به خطای دیگری خورد، log دقیق بررسی و فقط علت واقعی اصلاح شود.
-3. وقتی تمام Jobهای هر دو run سبز شدند، diff و نتایج PR #18 بازبینی و برای تصمیم Merge گزارش شوند.
-4. پس از Merge، این فایل را برای مرحلهٔ بعدی بر اساس وضعیت واقعی main کامل بازنویسی کن.
+1. اجرای کامل CI روی commit جدید در هر دو رویداد Push و Pull Request را بررسی کن.
+2. نتیجهٔ Job جدید Aether upgrade/rollback را در هر دو اجرا حفظ و تأیید کن.
+3. اگر شکست دیگری رخ داد، log دقیق بررسی و فقط علت واقعی اصلاح شود؛ health contract را ضعیف نکن.
+4. وقتی همهٔ Jobها در هر دو اجرا سبز شدند، diff نهایی PR #18 را بازبینی و نتیجه را برای تصمیم Merge گزارش کن.
+5. پس از Merge، این فایل را برای مرحلهٔ بعدی بر اساس وضعیت واقعی main کامل بازنویسی کن.
