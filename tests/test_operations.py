@@ -2092,5 +2092,47 @@ class PanelHealthTests(unittest.TestCase):
         self.assertEqual(metadata["update_result"], "updated")
 
 
+
+
+    def test_backup_prune_preflights_all_candidates_before_deleting_any(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir)
+            valid_id = "20261220T000000Z-aether-h2-11111111"
+            invalid_id = "20261219T000000Z-aether-h2-22222222"
+            retained_id = "20261221T000000Z-aether-h2-33333333"
+            for backup_id in (valid_id, invalid_id, retained_id):
+                (backup_dir / f"{backup_id}.json").write_text("{}", encoding="utf-8")
+            (backup_dir / f"{valid_id}.tar.gz").write_bytes(b"valid archive placeholder")
+            (backup_dir / "invalid-target.tar.gz").write_bytes(b"outside target")
+            (backup_dir / f"{invalid_id}.tar.gz").symlink_to(
+                backup_dir / "invalid-target.tar.gz"
+            )
+            (backup_dir / f"{retained_id}.tar.gz").write_bytes(b"retained archive")
+
+            inventory = [
+                (valid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-20T00:00:00+00:00"}, None),
+                (invalid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-19T00:00:00+00:00"}, None),
+                (retained_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-21T00:00:00+00:00"}, None),
+            ]
+            with patch.object(operations, "BACKUP_DIR", backup_dir), \
+                 patch.object(operations, "_backup_inventory", return_value=inventory), \
+                 patch.object(operations, "confirm") as confirm:
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    f"Refusing to prune symlinked backup: {invalid_id}",
+                ):
+                    operations.cmd_backup_prune(
+                        SimpleNamespace(keep=1, apply=True, yes=True)
+                    )
+
+            confirm.assert_called_once_with("PRUNE MANUAL BACKUPS", True)
+            self.assertTrue((backup_dir / f"{valid_id}.json").is_file())
+            self.assertTrue((backup_dir / f"{valid_id}.tar.gz").is_file())
+            self.assertTrue((backup_dir / f"{invalid_id}.json").is_file())
+            self.assertTrue((backup_dir / f"{invalid_id}.tar.gz").is_symlink())
+            self.assertTrue((backup_dir / f"{retained_id}.json").is_file())
+            self.assertTrue((backup_dir / f"{retained_id}.tar.gz").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
