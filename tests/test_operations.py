@@ -2447,5 +2447,47 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(list(backups.iterdir()), [])
 
 
+    def test_write_metadata_fails_closed_when_backup_directory_permissions_cannot_be_secured(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir) / "backups"
+            backup_dir.mkdir(mode=0o755)
+            metadata_path = backup_dir / "synthetic-backup.json"
+            with (
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(
+                    operations.os,
+                    "chmod",
+                    side_effect=PermissionError("simulated chmod failure"),
+                ) as chmod,
+            ):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Could not secure backup directory permissions",
+                ):
+                    operations.write_metadata(metadata_path, {"synthetic": True})
+
+            chmod.assert_called_once_with(backup_dir, 0o700)
+            self.assertEqual(list(backup_dir.iterdir()), [])
+
+
+    def test_write_metadata_rejects_symlinked_backup_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            real_dir = root / "real-backups"
+            real_dir.mkdir()
+            backup_link = root / "backups"
+            backup_link.symlink_to(real_dir, target_is_directory=True)
+            with patch.object(operations, "BACKUP_DIR", backup_link):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Backup directory must not be a symlink",
+                ):
+                    operations.write_metadata(
+                        backup_link / "synthetic-backup.json",
+                        {"synthetic": True},
+                    )
+            self.assertEqual(list(real_dir.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
