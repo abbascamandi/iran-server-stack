@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 import io
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -1398,35 +1399,130 @@ class PanelHealthTests(unittest.TestCase):
                     operations.create_snapshot("aether-h2", "ghcr.io/cluvexstudio/aether@sha256:" + "b" * 64, "unit-test")
             self.assertEqual(list(backup_dir.iterdir()), [])
 
-    def test_backup_prune_dry_run_does_not_remove_anything(self):
-        records = [
-            ("20261221T000000Z-aether-h2-00000001", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-21T00:00:00+00:00"}, None),
-            ("20261222T000000Z-aether-h2-00000002", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-22T00:00:00+00:00"}, None),
-            ("20261223T000000Z-aether-h2-00000003", {"service":"aether-h2","reason":"pre-restore","created_at":"2026-12-23T00:00:00+00:00"}, None),
-        ]
-        with patch.object(operations, "_backup_inventory", return_value=records):
-            result = operations.cmd_backup_prune(SimpleNamespace(keep=1, apply=False, yes=False))
-        self.assertEqual(result, 0)
-
-    def test_backup_prune_apply_only_deletes_old_manual_backup(self):
-        records = [
-            ("20261221T000000Z-aether-h2-00000001", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-21T00:00:00+00:00"}, None),
-            ("20261222T000000Z-aether-h2-00000002", {"service":"aether-h2","reason":"manual-backup","created_at":"2026-12-22T00:00:00+00:00"}, None),
-        ]
+    def test_backup_prune_real_inventory_is_dry_run_safe_and_retains_per_service(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            directory = Path(temp_dir)
-            old_id = records[0][0]
-            new_id = records[1][0]
-            for backup_id in (old_id, new_id):
-                (directory / f"{backup_id}.json").write_text("{}", encoding="utf-8")
-                (directory / f"{backup_id}.tar.gz").write_bytes(b"archive")
-            with patch.object(operations, "_backup_inventory", return_value=records), patch.object(operations, "BACKUP_DIR", directory), patch.object(operations, "confirm") as confirm:
-                result = operations.cmd_backup_prune(SimpleNamespace(keep=1, apply=True, yes=False))
-            self.assertEqual(result, 0)
-            confirm.assert_called_once_with("PRUNE MANUAL BACKUPS", False)
-            self.assertFalse((directory / f"{old_id}.json").exists())
-            self.assertTrue((directory / f"{new_id}.json").exists())
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            (runtime / "aether" / "h2").mkdir(parents=True)
+            for relative in ("3xui", "acme", "certs"):
+                (runtime / relative).mkdir(parents=True)
+            (runtime / "aether" / "h2" / "sentinel.txt").write_text("aether-state", encoding="utf-8")
+            (runtime / "3xui" / "sentinel.txt").write_text("panel-state", encoding="utf-8")
+            (runtime / "acme" / "sentinel.txt").write_text("acme-state", encoding="utf-8")
+            (runtime / "certs" / "sentinel.txt").write_text("certificate-state", encoding="utf-8")
+            backup_dir = root / "backups"
 
+            images = {
+                "aether-h2": "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64,
+                "x-ui": "ghcr.io/mhsanaei/3x-ui@sha256:" + "f" * 64,
+            }
+
+            def create_backup(service, reason, created_at):
+                metadata = operations.create_snapshot(service, images[service], reason)
+                metadata["created_at"] = created_at
+                operations.write_metadata(
+                    backup_dir / f"{metadata['backup_id']}.json", metadata
+                )
+                return metadata["backup_id"]
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(operations, "BACKUP_DIR", backup_dir), \
+                 patch.object(operations, "require_backup_space", return_value=1):
+                old_aether = create_backup(
+                    "aether-h2", "manual-backup", "2026-12-20T00:00:00+00:00"
+                )
+                new_aether = create_backup(
+                    "aether-h2", "manual-backup", "2026-12-24T00:00:00+00:00"
+                )
+                old_panel = create_backup(
+                    "x-ui", "manual-backup", "2026-12-21T00:00:00+00:00"
+                )
+                new_panel = create_backup(
+                    "x-ui", "manual-backup", "2026-12-25T00:00:00+00:00"
+                )
+                aether_safety = create_backup(
+                    "aether-h2", "pre-restore", "2026-12-26T00:00:00+00:00"
+                )
+                panel_safety = create_backup(
+                    "x-ui", "pre-update", "2026-12-26T01:00:00+00:00"
+                )
+
+                # A correctly named but malformed record must be inventoried
+                # as invalid and must never become a prune candidate.
+                invalid_id = "20261218T000000Z-aether-h2-deadbeef"
+                invalid_metadata = backup_dir / f"{invalid_id}.json"
+                invalid_archive = backup_dir / f"{invalid_id}.tar.gz"
+                invalid_metadata.write_text("{invalid json", encoding="utf-8")
+                invalid_archive.write_bytes(b"not-a-valid-backup")
+                invalid_metadata.chmod(0o600)
+                invalid_archive.chmod(0o600)
+
+                inventory = operations._backup_inventory()
+                self.assertIn((invalid_id, None, "Backup metadata is invalid JSON"), inventory)
+
+                before_dry_run = {
+                    path.name: path.read_bytes()
+                    for path in backup_dir.iterdir()
+                    if path.is_file()
+                }
+                dry_run_output = io.StringIO()
+                with redirect_stdout(dry_run_output):
+                    result = operations.cmd_backup_prune(
+                        SimpleNamespace(keep=1, apply=False, yes=False)
+                    )
+
+                self.assertEqual(result, 0)
+                self.assertIn("Dry run; would delete these old manual backups:", dry_run_output.getvalue())
+                self.assertIn(old_aether, dry_run_output.getvalue())
+                self.assertIn(old_panel, dry_run_output.getvalue())
+                for protected_id in (
+                    new_aether, new_panel, aether_safety, panel_safety, invalid_id
+                ):
+                    self.assertNotIn(protected_id, dry_run_output.getvalue())
+                after_dry_run = {
+                    path.name: path.read_bytes()
+                    for path in backup_dir.iterdir()
+                    if path.is_file()
+                }
+                self.assertEqual(after_dry_run, before_dry_run)
+
+                with patch.object(operations, "confirm") as confirm:
+                    result = operations.cmd_backup_prune(
+                        SimpleNamespace(keep=1, apply=True, yes=True)
+                    )
+
+                self.assertEqual(result, 0)
+                confirm.assert_called_once_with("PRUNE MANUAL BACKUPS", True)
+
+                for pruned_id in (old_aether, old_panel):
+                    self.assertFalse((backup_dir / f"{pruned_id}.json").exists())
+                    self.assertFalse((backup_dir / f"{pruned_id}.tar.gz").exists())
+
+                for retained_id in (
+                    new_aether, new_panel, aether_safety, panel_safety, invalid_id
+                ):
+                    self.assertTrue((backup_dir / f"{retained_id}.json").is_file())
+                    self.assertTrue((backup_dir / f"{retained_id}.tar.gz").is_file())
+
+                # The two service groups each retain one manual backup,
+                # independent of the age/count of the other service's backups.
+                remaining_manual = [
+                    metadata for _backup_id, metadata, error in operations._backup_inventory()
+                    if metadata is not None and metadata.get("reason") == "manual-backup"
+                ]
+                retained_counts = {}
+                for metadata in remaining_manual:
+                    retained_counts[metadata["service"]] = retained_counts.get(metadata["service"], 0) + 1
+                self.assertEqual(retained_counts, {"aether-h2": 1, "x-ui": 1})
+
+    def test_backup_prune_rejects_keep_below_one_before_inventory(self):
+        with patch.object(operations, "_backup_inventory") as inventory:
+            with self.assertRaisesRegex(operations.OperationsError, "--keep must be at least 1"):
+                operations.cmd_backup_prune(
+                    SimpleNamespace(keep=0, apply=True, yes=True)
+                )
+        inventory.assert_not_called()
 
     def test_restore_snapshot_refuses_low_space_before_removing_runtime(self):
         with tempfile.TemporaryDirectory() as temp_dir:
