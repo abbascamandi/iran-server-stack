@@ -2470,6 +2470,22 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(list(backup_dir.iterdir()), [])
 
 
+    def test_write_metadata_rejects_path_outside_backup_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            backup_dir = root / "backups"
+            backup_dir.mkdir()
+            outside_path = root / "outside.json"
+            with patch.object(operations, "BACKUP_DIR", backup_dir):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Metadata path must be inside the backup directory",
+                ):
+                    operations.write_metadata(outside_path, {"synthetic": True})
+            self.assertFalse(outside_path.exists())
+            self.assertEqual(list(backup_dir.iterdir()), [])
+
+
     def test_write_metadata_rejects_symlinked_backup_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
