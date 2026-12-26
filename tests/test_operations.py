@@ -2312,5 +2312,71 @@ class PanelHealthTests(unittest.TestCase):
             self.assertTrue((backup_dir / f"{retained_id}.tar.gz").is_file())
 
 
+    def test_backup_prune_restores_staged_files_when_quarantine_move_fails(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir)
+            candidate_id = "20261219T000000Z-aether-h2-11111111"
+            retained_id = "20261220T000000Z-aether-h2-22222222"
+            for backup_id in (candidate_id, retained_id):
+                (backup_dir / f"{backup_id}.json").write_text("{}", encoding="utf-8")
+                (backup_dir / f"{backup_id}.tar.gz").write_bytes(b"archive")
+            inventory = [
+                (candidate_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-19", "archive": f"{candidate_id}.tar.gz"}, None),
+                (retained_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-20", "archive": f"{retained_id}.tar.gz"}, None),
+            ]
+            real_replace = operations.os.replace
+            calls = 0
+
+            def fail_second_move(source, destination):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("simulated archive rename failure")
+                return real_replace(source, destination)
+
+            with (
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(operations, "_backup_inventory", return_value=inventory),
+                patch.object(operations, "validate_snapshot_archive", return_value=[]),
+                patch.object(operations, "confirm"),
+                patch.object(operations.os, "replace", side_effect=fail_second_move),
+            ):
+                with self.assertRaisesRegex(operations.OperationsError, "All staged files were returned"):
+                    operations.cmd_backup_prune(SimpleNamespace(keep=1, apply=True, yes=True))
+
+            self.assertTrue((backup_dir / f"{candidate_id}.json").is_file())
+            self.assertTrue((backup_dir / f"{candidate_id}.tar.gz").is_file())
+            self.assertEqual(list(backup_dir.glob(".prune-*")), [])
+
+    def test_backup_prune_reports_quarantine_when_cleanup_fails(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backup_dir = Path(temp_dir)
+            candidate_id = "20261219T000000Z-aether-h2-33333333"
+            retained_id = "20261220T000000Z-aether-h2-44444444"
+            for backup_id in (candidate_id, retained_id):
+                (backup_dir / f"{backup_id}.json").write_text("{}", encoding="utf-8")
+                (backup_dir / f"{backup_id}.tar.gz").write_bytes(b"archive")
+            inventory = [
+                (candidate_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-19", "archive": f"{candidate_id}.tar.gz"}, None),
+                (retained_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-20", "archive": f"{retained_id}.tar.gz"}, None),
+            ]
+            with (
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(operations, "_backup_inventory", return_value=inventory),
+                patch.object(operations, "validate_snapshot_archive", return_value=[]),
+                patch.object(operations, "confirm"),
+                patch.object(operations.shutil, "rmtree", side_effect=OSError("simulated cleanup failure")),
+            ):
+                with self.assertRaisesRegex(operations.OperationsError, "private quarantine"):
+                    operations.cmd_backup_prune(SimpleNamespace(keep=1, apply=True, yes=True))
+
+            quarantine_dirs = list(backup_dir.glob(".prune-*"))
+            self.assertEqual(len(quarantine_dirs), 1)
+            self.assertTrue((quarantine_dirs[0] / f"{candidate_id}.json").is_file())
+            self.assertTrue((quarantine_dirs[0] / f"{candidate_id}.tar.gz").is_file())
+            self.assertFalse((backup_dir / f"{candidate_id}.json").exists())
+            self.assertFalse((backup_dir / f"{candidate_id}.tar.gz").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
