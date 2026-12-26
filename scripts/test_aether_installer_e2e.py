@@ -102,8 +102,8 @@ def main() -> int:
             )
             if install.returncode != 0:
                 raise RuntimeError(
-                    f"installer.py exited with status {install.returncode}; "
-                    "see preceding installer output in the job log"
+                    f"installer.py exited with status {install.returncode}:\\n"
+                    f"{install.stdout[-6000:]}"
                 )
 
             if not private_env.is_file():
@@ -160,7 +160,8 @@ def main() -> int:
             if health.returncode != 0:
                 raise RuntimeError(
                     "Aether end-to-end health check failed; "
-                    "the SOCKS5 HTTPS/WARP contract was not verified"
+                    "the SOCKS5 HTTPS/WARP contract was not verified:\\n"
+                    f"{health.stdout[-6000:]}"
                 )
 
             print("PASS: actual installer CLI deployed only the h2 module.")
