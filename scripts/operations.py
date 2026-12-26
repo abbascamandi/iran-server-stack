@@ -898,11 +898,43 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
             raise OperationsError(f"Refusing to prune incomplete backup: {backup_id}")
         deletion_targets.append((backup_id, metadata_path, archive_path))
 
-    # Validate every target before deleting any backup, so a later invalid
-    # entry cannot leave an earlier valid backup partially pruned.
-    for _backup_id, metadata_path, archive_path in deletion_targets:
-        metadata_path.unlink()
-        archive_path.unlink()
+    # Move every selected pair into a private quarantine first. If staging
+    # any file fails, move everything already staged back to its original path.
+    quarantine_dir = BACKUP_DIR / f".prune-{uuid.uuid4().hex}"
+    quarantine_dir.mkdir(mode=0o700)
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for _backup_id, metadata_path, archive_path in deletion_targets:
+            for original in (metadata_path, archive_path):
+                quarantined = quarantine_dir / original.name
+                os.replace(original, quarantined)
+                staged.append((original, quarantined))
+    except OSError as stage_error:
+        recovery_errors: list[str] = []
+        for original, quarantined in reversed(staged):
+            try:
+                os.replace(quarantined, original)
+            except OSError as recovery_error:
+                recovery_errors.append(f"{original.name}: {recovery_error}")
+        if not recovery_errors:
+            quarantine_dir.rmdir()
+            raise OperationsError(
+                f"Could not stage backups for pruning: {stage_error}. "
+                "All staged files were returned to their original locations; no backup was deleted."
+            ) from stage_error
+        raise OperationsError(
+            f"Could not stage backups for pruning: {stage_error}. "
+            f"Some files remain in {quarantine_dir}; recovery errors: {'; '.join(recovery_errors)}"
+        ) from stage_error
+
+    try:
+        shutil.rmtree(quarantine_dir)
+    except OSError as cleanup_error:
+        raise OperationsError(
+            f"Backups were moved to private quarantine {quarantine_dir}, "
+            f"but quarantine cleanup failed: {cleanup_error}. "
+            "Preserve that directory; do not delete it manually until its contents are reviewed."
+        ) from cleanup_error
     print(f"Pruned {len(deletion_targets)} manual backup(s).")
     return 0
 
