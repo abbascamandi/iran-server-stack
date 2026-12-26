@@ -19,7 +19,7 @@ import sys
 import tarfile
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator
@@ -730,6 +730,8 @@ def cmd_backup_list(args: argparse.Namespace) -> int:
 def validate_snapshot_archive(
     archive_path: Path,
     service: str,
+    *,
+    archive_file: Any | None = None,
 ) -> list[tarfile.TarInfo]:
     """Validate restorable archive structure and read every file payload."""
     expected_roots = set(_relative_roots(service))
@@ -742,10 +744,13 @@ def validate_snapshot_archive(
     member_types: dict[str, str] = {}
 
     try:
-        with _open_regular_file(
-            archive_path, description="Backup archive"
-        ) as archive_file:
-            with tarfile.open(fileobj=archive_file, mode="r:gz") as archive:
+        archive_context = (
+            _open_regular_file(archive_path, description="Backup archive")
+            if archive_file is None
+            else nullcontext(archive_file)
+        )
+        with archive_context as archive_handle:
+            with tarfile.open(fileobj=archive_handle, mode="r:gz") as archive:
                 members = archive.getmembers()
 
                 for member in members:
@@ -1147,11 +1152,30 @@ def _safe_remove(path: Path) -> None:
 
 def restore_snapshot(backup_id: str) -> dict[str, Any]:
     metadata, _, archive_path = load_backup(backup_id)
+    # Keep one verified file descriptor for checksum revalidation, structural
+    # validation, and extraction. Never reopen the archive path after validation.
+    with _open_regular_file(archive_path, description="Backup archive") as archive_file:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: archive_file.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != metadata.get("archive_sha256"):
+            raise OperationsError("Backup archive checksum mismatch; refusing to restore")
+        archive_file.seek(0)
+        return _restore_snapshot_from_archive(metadata, archive_file)
+
+
+def _restore_snapshot_from_archive(
+    metadata: dict[str, Any],
+    archive_file: Any,
+) -> dict[str, Any]:
     service = metadata["service"]
     expected_roots = set(_relative_roots(service))
-    # The shared validator finishes all structural and payload checks before
-    # restore considers changing any existing runtime data.
-    members = validate_snapshot_archive(archive_path, service)
+    # Validate and later extract through the same already-open file descriptor.
+    members = validate_snapshot_archive(
+        Path("backup-archive-descriptor"),
+        service,
+        archive_file=archive_file,
+    )
 
     # Check capacity before deleting any current runtime data. The existing roots
     # are counted as reclaimable space because extraction starts only after removal.
@@ -1185,7 +1209,8 @@ def restore_snapshot(backup_id: str) -> dict[str, Any]:
 
     # Phase 4: Extract the already validated archive.
     try:
-        with tarfile.open(archive_path, mode="r:gz") as archive:
+        archive_file.seek(0)
+        with tarfile.open(fileobj=archive_file, mode="r:gz") as archive:
             for member in archive.getmembers():
                 relative = PurePosixPath(member.name.rstrip("/"))
                 destination = ROOT.joinpath(*relative.parts)

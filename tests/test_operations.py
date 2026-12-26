@@ -1933,6 +1933,7 @@ class PanelHealthTests(unittest.TestCase):
                 "backup_id": backup_id,
                 "service": "aether-h2",
                 "roots": ["runtime/aether/h2", "runtime/env/h2.env"],
+                "archive_sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
             }
             with patch.object(operations, "ROOT", root), patch.object(operations, "RUNTIME_DIR", runtime), patch.object(operations, "BACKUP_DIR", backup_dir), patch.object(operations, "load_backup", return_value=(metadata, backup_dir / f"{backup_id}.json", archive_path)), patch.object(operations.shutil, "disk_usage", return_value=SimpleNamespace(free=1)):
                 with self.assertRaisesRegex(operations.OperationsError, "Insufficient disk space for restore"):
