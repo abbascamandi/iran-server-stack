@@ -2,6 +2,8 @@
 """Exercise the real multi-instance Aether promotion and release rollback lifecycle."""
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import re
@@ -273,6 +275,78 @@ def assert_no_release_safety_snapshots(checkout: Path) -> None:
             )
 
 
+def inject_unsafe_backup_member(checkout: Path, backup_id: str) -> tuple[bytes, bytes]:
+    """Corrupt only a disposable backup in a checksum-consistent, restorable-tar form."""
+    metadata_path = checkout / "backups" / f"{backup_id}.json"
+    archive_path = checkout / "backups" / f"{backup_id}.tar.gz"
+    original_metadata = metadata_path.read_bytes()
+    original_archive = archive_path.read_bytes()
+
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(original_archive), mode="r:gz") as source:
+        with tarfile.open(fileobj=payload, mode="w:gz") as destination:
+            for member in source.getmembers():
+                member_payload = source.extractfile(member) if member.isfile() else None
+                destination.addfile(member, member_payload)
+
+            unsafe_payload = b"synthetic path used to exercise rollback recovery\n"
+            unsafe_member = tarfile.TarInfo("unexpected/outside.txt")
+            unsafe_member.mode = 0o600
+            unsafe_member.size = len(unsafe_payload)
+            destination.addfile(unsafe_member, io.BytesIO(unsafe_payload))
+
+    corrupted_archive = payload.getvalue()
+    archive_path.write_bytes(corrupted_archive)
+    os.chmod(archive_path, 0o600)
+
+    metadata = json.loads(original_metadata.decode("utf-8"))
+    metadata["archive_sha256"] = hashlib.sha256(corrupted_archive).hexdigest()
+    metadata_path.write_text(
+        json.dumps(metadata, indent=2, sort_keys=True) + chr(10),
+        encoding="utf-8",
+    )
+    os.chmod(metadata_path, 0o600)
+
+    with tarfile.open(archive_path, mode="r:gz") as check:
+        if "unexpected/outside.txt" not in check.getnames():
+            raise RuntimeError("Fault-injection archive does not contain the expected unsafe member")
+
+    return original_metadata, original_archive
+
+
+def assert_recovered_candidate_safety_snapshots(
+    checkout: Path, candidate_image: str
+) -> None:
+    backup_dir = checkout / "backups"
+    records = []
+    for metadata_path in sorted(backup_dir.glob("*.json")):
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if metadata.get("reason") == "pre-release-rollback":
+            records.append((metadata_path, metadata))
+
+    if len(records) != len(SERVICES):
+        raise RuntimeError(
+            f"Failed group rollback retained {len(records)} safety snapshots; "
+            f"expected {len(SERVICES)}"
+        )
+
+    by_service = {metadata.get("service"): (metadata_path, metadata) for metadata_path, metadata in records}
+    if set(by_service) != set(SERVICES):
+        raise RuntimeError("Failed group rollback did not retain one safety snapshot per Aether instance")
+
+    for service, settings in SERVICES.items():
+        metadata_path, metadata = by_service[service]
+        archive_path = backup_dir / f"{metadata.get('backup_id')}.tar.gz"
+        if metadata.get("image") != candidate_image or metadata.get("restorable") is not True:
+            raise RuntimeError(f"{service} recovery snapshot does not describe the candidate image")
+        for path in (metadata_path, archive_path):
+            if not path.is_file() or path.stat().st_mode & 0o777 != 0o600:
+                raise RuntimeError(f"{service} recovery snapshot {path.name} is missing or not private")
+        with tarfile.open(archive_path, "r:gz") as archive:
+            if settings["sentinel"].as_posix() not in archive.getnames():
+                raise RuntimeError(f"{service} recovery snapshot omitted its runtime sentinel")
+
+
 def main() -> int:
     if os.geteuid() != 0:
         raise RuntimeError("Run this integration test with sudo on the ephemeral CI runner")
@@ -434,6 +508,75 @@ def main() -> int:
                 raise RuntimeError("Incomplete rollback preflight unexpectedly changed the active lock")
             assert_no_release_safety_snapshots(checkout)
 
+            # Inject a checksum-consistent but structurally unsafe member into the
+            # Psiphon pre-update archive. h2 is restored first; Psiphon archive
+            # validation then fails before its runtime is removed. The real
+            # rollback-release recovery path must put both instances back on the
+            # candidate using the safety snapshots created for both services.
+            failed_service = "aether-psiphon"
+            failed_backup_id = backup_ids[failed_service]
+            failed_metadata_path = checkout / "backups" / f"{failed_backup_id}.json"
+            failed_archive_path = checkout / "backups" / f"{failed_backup_id}.tar.gz"
+            original_metadata, original_archive = inject_unsafe_backup_member(
+                checkout, failed_backup_id
+            )
+            try:
+                failed_rollback = run(
+                    [
+                        sys.executable,
+                        str(checkout / "scripts" / "operations.py"),
+                        "rollback-release",
+                        backup_ids["aether-h2"],
+                        backup_ids["aether-psiphon"],
+                        "--yes",
+                    ],
+                    cwd=checkout,
+                    timeout=1200,
+                    check=False,
+                )
+            finally:
+                failed_archive_path.write_bytes(original_archive)
+                os.chmod(failed_archive_path, 0o600)
+                failed_metadata_path.write_bytes(original_metadata)
+                os.chmod(failed_metadata_path, 0o600)
+
+            if failed_rollback.returncode == 0:
+                raise RuntimeError("rollback-release unexpectedly accepted an unsafe backup archive")
+            if "Unexpected path in backup archive: unexpected/outside.txt" not in failed_rollback.stdout:
+                raise RuntimeError(
+                    f"Group rollback did not fail at the intended archive-safety check:\n{failed_rollback.stdout[-8000:]}"
+                )
+            if "Release rollback did not complete; the active lock was not changed" not in failed_rollback.stdout:
+                raise RuntimeError(
+                    f"Group rollback failure did not report its guarded recovery outcome:\n{failed_rollback.stdout[-8000:]}"
+                )
+
+            lock_after_recovery = json.loads(
+                (checkout / "versions.lock.json").read_text(encoding="utf-8")
+            )
+            if lock_after_recovery["components"]["aether"]["image"] != candidate_image:
+                raise RuntimeError("Failed group rollback unexpectedly changed the active Aether lock")
+
+            for service, settings in SERVICES.items():
+                assert_container_image(service, candidate_image)
+                wait_for_tcp(ports[service])
+                wait_for_health(checkout, service)
+                sentinel = checkout / settings["sentinel"]
+                if sentinel.read_text(encoding="utf-8") != settings["payload"]:
+                    raise RuntimeError(f"{service} runtime sentinel was not recovered to candidate state")
+                update_metadata = json.loads(
+                    (checkout / "backups" / f"{backup_ids[service]}.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                if (
+                    update_metadata.get("update_result") != "updated"
+                    or update_metadata.get("release_rollback_safety_backup_id") is not None
+                ):
+                    raise RuntimeError(f"{service} update metadata changed despite failed group rollback")
+
+            assert_recovered_candidate_safety_snapshots(checkout, candidate_image)
+
             rollback = run(
                 [
                     sys.executable,
@@ -492,6 +635,7 @@ def main() -> int:
             print("PASS: both pre-update snapshots contain their private runtime sentinels.")
             print("PASS: real releases.py promotion validated and promoted the candidate lock.")
             print("PASS: incomplete rollback backup set was rejected without downtime or safety snapshots.")
+            print("PASS: failed group rollback restored both candidate instances from private safety snapshots.")
             print("PASS: real rollback-release restored both previous images and runtime sentinels.")
             print("PASS: active Aether lock reverted only after both instances passed SOCKS5 HTTPS/WARP health.")
             print("PASS: each instance retained a private pre-release-rollback safety snapshot.")
