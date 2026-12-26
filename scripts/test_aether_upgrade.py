@@ -303,9 +303,14 @@ def main() -> int:
             for path in (manual_metadata_path, manual_archive_path):
                 if path.stat().st_mode & 0o777 != 0o600:
                     raise RuntimeError(f"Manual backup file {path.name} is not private (mode 0600)")
+            if backup_directory.stat().st_mode & 0o777 != 0o700:
+                raise RuntimeError("Backup directory is not private (mode 0700)")
             with tarfile.open(manual_archive_path, "r:gz") as archive:
                 if SENTINEL_RELATIVE.as_posix() not in archive.getnames():
                     raise RuntimeError("Manual backup omitted the synthetic runtime sentinel")
+                archived_sentinel = archive.extractfile(SENTINEL_RELATIVE.as_posix())
+                if archived_sentinel is None or archived_sentinel.read().decode("utf-8") != SENTINEL_CONTENT:
+                    raise RuntimeError("Manual backup did not preserve the original sentinel contents")
 
             verify_manual_backup = run(
                 [
@@ -377,6 +382,14 @@ def main() -> int:
                     raise RuntimeError("Pre-restore safety snapshot omitted the modified sentinel")
                 if after_backup_file.relative_to(checkout).as_posix() not in members:
                     raise RuntimeError("Pre-restore safety snapshot omitted the post-backup file")
+                archived_mutated_sentinel = archive.extractfile(SENTINEL_RELATIVE.as_posix())
+                archived_post_backup_file = archive.extractfile(
+                    after_backup_file.relative_to(checkout).as_posix()
+                )
+                if archived_mutated_sentinel is None or archived_mutated_sentinel.read() != b"mutated after manual backup\n":
+                    raise RuntimeError("Pre-restore safety snapshot did not capture the modified sentinel contents")
+                if archived_post_backup_file is None or archived_post_backup_file.read() != b"this file must not survive restoration\n":
+                    raise RuntimeError("Pre-restore safety snapshot did not capture the post-backup file contents")
 
             if manual_metadata_path.read_bytes() != manual_metadata_bytes:
                 raise RuntimeError("Manual restore unexpectedly modified the requested backup metadata")
