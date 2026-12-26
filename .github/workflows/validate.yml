@@ -48,6 +48,21 @@ jobs:
       - name: Run the real first-deploy installer in a disposable checkout
         run: sudo -n python scripts/test_installer_e2e.py
 
+  installer-aether-clean-install-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify Docker Compose is available
+        run: |
+          sudo docker version
+          sudo docker compose version
+      - name: Run the real Aether h2 installer in a disposable checkout
+        run: sudo -n python scripts/test_aether_installer_e2e.py
+
   panel-upgrade-rollback-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
