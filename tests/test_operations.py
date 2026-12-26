@@ -2413,5 +2413,39 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(list(backups.iterdir()), [])
 
 
+    def test_snapshot_fails_closed_when_backup_directory_permissions_cannot_be_secured(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "h2"
+            env_dir = runtime / "env"
+            data.mkdir(parents=True)
+            env_dir.mkdir(parents=True)
+            (data / "identity.dat").write_text("synthetic-state", encoding="utf-8")
+            (env_dir / "h2.env").write_text("SYNTHETIC=1\n", encoding="utf-8")
+            backups = root / "backups"
+
+            with (
+                patch.object(operations, "ROOT", root),
+                patch.object(operations, "RUNTIME_DIR", runtime),
+                patch.object(operations, "BACKUP_DIR", backups),
+                patch.object(operations.os, "chmod", side_effect=PermissionError("simulated chmod failure")),
+                patch.object(operations, "require_backup_space") as require_space,
+            ):
+                with self.assertRaisesRegex(
+                    operations.OperationsError,
+                    "Could not secure backup directory permissions",
+                ):
+                    operations.create_snapshot(
+                        "aether-h2",
+                        "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64,
+                        "unit-test",
+                    )
+
+            require_space.assert_not_called()
+            self.assertTrue(backups.is_dir())
+            self.assertEqual(list(backups.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

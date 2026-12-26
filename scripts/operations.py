@@ -976,8 +976,10 @@ def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
     BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         os.chmod(BACKUP_DIR, 0o700)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise OperationsError(
+            "Could not secure backup directory permissions (required mode: 0700)"
+        ) from exc
     require_backup_space(roots)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_id = f"{stamp}-{service}-{uuid.uuid4().hex[:8]}"
