@@ -92,12 +92,12 @@ def wait_for_aether_health(checkout: Path, service: str, timeout: int = 240) -> 
             )
         ):
             raise RuntimeError(
-                f"{service} health check failed for a non-transient reason:\\n"
+                f"{service} health check failed for a non-transient reason:\n"
                 f"{last_output}"
             )
         time.sleep(5)
     raise RuntimeError(
-        f"{service} egress did not become verifiable within {timeout} seconds:\\n"
+        f"{service} egress did not become verifiable within {timeout} seconds:\n"
         f"{last_output}"
     )
 
