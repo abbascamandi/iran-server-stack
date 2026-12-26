@@ -117,6 +117,24 @@ def assert_loopback_binding(container: dict, container_port: int, host_port: int
         )
 
 
+def wait_for_panel_health(checkout: Path, timeout: int = 120) -> str:
+    command = [
+        sys.executable,
+        str(checkout / "scripts" / "operations.py"),
+        "health",
+        "x-ui",
+    ]
+    deadline = time.monotonic() + timeout
+    last_output = "panel health check was not attempted"
+    while time.monotonic() < deadline:
+        result = run(command, cwd=checkout, timeout=30, check=False)
+        if result.returncode == 0:
+            return result.stdout
+        last_output = result.stdout[-3000:]
+        time.sleep(2)
+    raise RuntimeError(f"Panel did not pass its full health contract:\n{last_output}")
+
+
 def main() -> int:
     if os.geteuid() != 0:
         raise RuntimeError("Run this integration test with sudo on the ephemeral CI runner")
@@ -250,11 +268,259 @@ def main() -> int:
             if status != "HEALTHY":
                 raise RuntimeError(f"Panel application health returned {status}: {detail}")
 
+            # Exercise the public panel backup/verify/restore CLI against the
+            # real Compose-owned x-ui-panel. All fixture values are synthetic.
+            panel_image = (panel.get("Config") or {}).get("Image")
+            if not isinstance(panel_image, str) or "@sha256:" not in panel_image:
+                raise RuntimeError("Fresh panel is not running a digest-pinned image")
+
+            database_sentinel_key = "ci-manual-backup-sentinel"
+            database_sentinel_original = "panel-database-before-manual-backup"
+            database_sentinel_mutated = "panel-database-mutated-after-backup"
+            acme_sentinel = checkout / "runtime" / "acme" / "ci-manual-backup.txt"
+            cert_sentinel = checkout / "runtime" / "certs" / "ci-manual-backup.txt"
+            acme_sentinel.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            cert_sentinel.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            acme_sentinel.write_text("acme-before-manual-backup\n", encoding="utf-8")
+            cert_sentinel.write_text("certificate-before-manual-backup\n", encoding="utf-8")
+
+            with sqlite3.connect(database, timeout=10) as db:
+                db.execute(
+                    "INSERT INTO settings(key, value) VALUES (?, ?)",
+                    (database_sentinel_key, database_sentinel_original),
+                )
+                db.commit()
+
+            manual_backup = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "backup",
+                    "x-ui",
+                    "--yes",
+                ],
+                cwd=checkout,
+                timeout=300,
+                check=False,
+            )
+            if manual_backup.returncode != 0:
+                raise RuntimeError(
+                    f"Manual panel backup failed:\n{manual_backup.stdout[-8000:]}"
+                )
+            backup_match = re.search(
+                r"(?m)^Backup created: ([0-9]{8}T[0-9]{6}Z-x-ui-[0-9a-f]{8})$",
+                manual_backup.stdout,
+            )
+            if not backup_match:
+                raise RuntimeError("Manual panel backup did not report a valid backup ID")
+            manual_backup_id = backup_match.group(1)
+
+            backup_directory = checkout / "backups"
+            manual_metadata_path = backup_directory / f"{manual_backup_id}.json"
+            manual_archive_path = backup_directory / f"{manual_backup_id}.tar.gz"
+            manual_metadata_bytes = manual_metadata_path.read_bytes()
+            manual_archive_bytes = manual_archive_path.read_bytes()
+            manual_metadata = json.loads(manual_metadata_bytes.decode("utf-8"))
+            if (
+                manual_metadata.get("service") != "x-ui"
+                or manual_metadata.get("reason") != "manual-backup"
+                or manual_metadata.get("image") != panel_image
+                or manual_metadata.get("restorable") is not True
+                or manual_metadata.get("backup_id") != manual_backup_id
+            ):
+                raise RuntimeError("Manual panel backup metadata does not describe the running panel")
+            if backup_directory.stat().st_mode & 0o777 != 0o700:
+                raise RuntimeError("Panel backup directory is not private (mode 0700)")
+            for path in (manual_metadata_path, manual_archive_path):
+                if path.stat().st_mode & 0o777 != 0o600:
+                    raise RuntimeError(f"Panel backup {path.name} is not private (mode 0600)")
+
+            database_member = "runtime/3xui/x-ui.db"
+            acme_member = "runtime/acme/ci-manual-backup.txt"
+            cert_member = "runtime/certs/ci-manual-backup.txt"
+            with tarfile.open(manual_archive_path, "r:gz") as archive:
+                members = set(archive.getnames())
+                for member in (database_member, acme_member, cert_member):
+                    if member not in members:
+                        raise RuntimeError(f"Manual panel backup omitted {member}")
+                archived_db = archive.extractfile(database_member)
+                archived_acme = archive.extractfile(acme_member)
+                archived_cert = archive.extractfile(cert_member)
+                if archived_db is None or archived_acme is None or archived_cert is None:
+                    raise RuntimeError("Manual panel backup contains an unreadable required file")
+                if archived_acme.read().decode("utf-8") != "acme-before-manual-backup\n":
+                    raise RuntimeError("Manual panel backup did not preserve the ACME fixture")
+                if archived_cert.read().decode("utf-8") != "certificate-before-manual-backup\n":
+                    raise RuntimeError("Manual panel backup did not preserve the certificate fixture")
+                extracted_db_path = checkout / "ci-manual-backup-verify.db"
+                extracted_db_path.write_bytes(archived_db.read())
+
+            try:
+                with sqlite3.connect(
+                    f"file:{extracted_db_path}?mode=ro", uri=True, timeout=5
+                ) as archived_db_connection:
+                    archived_sentinel = archived_db_connection.execute(
+                        "SELECT value FROM settings WHERE key = ?",
+                        (database_sentinel_key,),
+                    ).fetchall()
+                if archived_sentinel != [(database_sentinel_original,)]:
+                    raise RuntimeError("Manual panel backup did not preserve the SQLite sentinel")
+            finally:
+                extracted_db_path.unlink(missing_ok=True)
+
+            verify_manual_backup = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "backup-verify",
+                    manual_backup_id,
+                ],
+                cwd=checkout,
+                timeout=120,
+                check=False,
+            )
+            if (
+                verify_manual_backup.returncode != 0
+                or "checksum and gzip/tar readability verified" not in verify_manual_backup.stdout
+            ):
+                raise RuntimeError(
+                    f"Manual panel backup verification failed:\n{verify_manual_backup.stdout[-5000:]}"
+                )
+            wait_for_panel_health(checkout)
+
+            # Change the SQLite setting and both mounted external roots; also
+            # create post-backup files that must disappear after restoration.
+            with sqlite3.connect(database, timeout=10) as db:
+                db.execute(
+                    "UPDATE settings SET value = ? WHERE key = ?",
+                    (database_sentinel_mutated, database_sentinel_key),
+                )
+                db.commit()
+            acme_sentinel.write_text("acme-mutated-after-backup\n", encoding="utf-8")
+            cert_sentinel.write_text("certificate-mutated-after-backup\n", encoding="utf-8")
+            acme_after_backup = checkout / "runtime" / "acme" / "ci-created-after-backup.txt"
+            cert_after_backup = checkout / "runtime" / "certs" / "ci-created-after-backup.txt"
+            acme_after_backup.write_text("remove after restore\n", encoding="utf-8")
+            cert_after_backup.write_text("remove after restore\n", encoding="utf-8")
+
+            manual_restore = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "restore-backup",
+                    manual_backup_id,
+                    "--yes",
+                ],
+                cwd=checkout,
+                timeout=600,
+                check=False,
+            )
+            if manual_restore.returncode != 0:
+                raise RuntimeError(
+                    f"Manual panel restore failed:\n{manual_restore.stdout[-10000:]}"
+                )
+            safety_match = re.search(
+                r"(?m)^Pre-restore safety snapshot: ([0-9]{8}T[0-9]{6}Z-x-ui-[0-9a-f]{8})$",
+                manual_restore.stdout,
+            )
+            if not safety_match:
+                raise RuntimeError("Manual panel restore did not report its pre-restore safety snapshot")
+            pre_restore_id = safety_match.group(1)
+
+            restored_panel = inspect_container("x-ui-panel")
+            if not (restored_panel.get("State") or {}).get("Running"):
+                raise RuntimeError("Panel did not return to running state after manual restore")
+            if (restored_panel.get("Config") or {}).get("Image") != panel_image:
+                raise RuntimeError("Manual restore unexpectedly changed the panel image")
+            wait_for_panel_health(checkout)
+            with sqlite3.connect(
+                f"file:{database}?mode=ro", uri=True, timeout=5
+            ) as db:
+                restored_sentinel = db.execute(
+                    "SELECT value FROM settings WHERE key = ?",
+                    (database_sentinel_key,),
+                ).fetchall()
+            if restored_sentinel != [(database_sentinel_original,)]:
+                raise RuntimeError("Manual panel restore did not recover the original SQLite sentinel")
+            if acme_sentinel.read_text(encoding="utf-8") != "acme-before-manual-backup\n":
+                raise RuntimeError("Manual panel restore did not recover the ACME state")
+            if cert_sentinel.read_text(encoding="utf-8") != "certificate-before-manual-backup\n":
+                raise RuntimeError("Manual panel restore did not recover the certificate state")
+            if acme_after_backup.exists() or cert_after_backup.exists():
+                raise RuntimeError("Manual panel restore left files created after the backup")
+
+            pre_restore_metadata_path = backup_directory / f"{pre_restore_id}.json"
+            pre_restore_archive_path = backup_directory / f"{pre_restore_id}.tar.gz"
+            pre_restore_metadata = json.loads(
+                pre_restore_metadata_path.read_text(encoding="utf-8")
+            )
+            if (
+                pre_restore_metadata.get("service") != "x-ui"
+                or pre_restore_metadata.get("reason") != "pre-restore"
+                or pre_restore_metadata.get("image") != panel_image
+                or pre_restore_metadata.get("restorable") is not True
+            ):
+                raise RuntimeError("Manual panel restore did not retain the expected safety snapshot")
+            for path in (pre_restore_metadata_path, pre_restore_archive_path):
+                if not path.is_file() or path.stat().st_mode & 0o777 != 0o600:
+                    raise RuntimeError(f"Pre-restore panel safety backup {path.name} is missing or not private")
+
+            with tarfile.open(pre_restore_archive_path, "r:gz") as archive:
+                members = set(archive.getnames())
+                for member in (database_member, acme_member, cert_member):
+                    if member not in members:
+                        raise RuntimeError(f"Pre-restore safety snapshot omitted {member}")
+                safety_acme = archive.extractfile(acme_member)
+                safety_cert = archive.extractfile(cert_member)
+                safety_db = archive.extractfile(database_member)
+                if safety_acme is None or safety_cert is None or safety_db is None:
+                    raise RuntimeError("Pre-restore panel safety snapshot contains unreadable data")
+                if safety_acme.read().decode("utf-8") != "acme-mutated-after-backup\n":
+                    raise RuntimeError("Pre-restore safety snapshot omitted the mutated ACME state")
+                if safety_cert.read().decode("utf-8") != "certificate-mutated-after-backup\n":
+                    raise RuntimeError("Pre-restore safety snapshot omitted the mutated certificate state")
+                safety_db_path = checkout / "ci-pre-restore-panel-verify.db"
+                safety_db_path.write_bytes(safety_db.read())
+            try:
+                with sqlite3.connect(
+                    f"file:{safety_db_path}?mode=ro", uri=True, timeout=5
+                ) as safety_db_connection:
+                    safety_sentinel = safety_db_connection.execute(
+                        "SELECT value FROM settings WHERE key = ?",
+                        (database_sentinel_key,),
+                    ).fetchall()
+                if safety_sentinel != [(database_sentinel_mutated,)]:
+                    raise RuntimeError("Pre-restore safety snapshot did not capture the mutated SQLite state")
+            finally:
+                safety_db_path.unlink(missing_ok=True)
+
+            if manual_metadata_path.read_bytes() != manual_metadata_bytes:
+                raise RuntimeError("Manual panel restore unexpectedly modified the requested backup metadata")
+            if manual_archive_path.read_bytes() != manual_archive_bytes:
+                raise RuntimeError("Manual panel restore unexpectedly modified the requested archive")
+            verify_after_restore = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "backup-verify",
+                    manual_backup_id,
+                ],
+                cwd=checkout,
+                timeout=120,
+                check=False,
+            )
+            if verify_after_restore.returncode != 0:
+                raise RuntimeError(
+                    f"Manual panel backup was not reusable after restore:\n{verify_after_restore.stdout[-5000:]}"
+                )
+
             print("PASS: installer --all deployed h2, Psiphon, and 3x-ui in one invocation.")
             print("PASS: all three containers belong to the isolated checkout and are running.")
             print("PASS: Aether ports are loopback-only; panel listeners and SQLite subPort are correct.")
             print("PASS: both Aether SOCKS5 HTTPS/WARP health contracts and panel HTTP route are healthy.")
             print("PASS: private .env has mode 0600 and its generated route was not printed.")
+            print("PASS: real panel backup/verify/restore preserved SQLite, ACME, and certificate data.")
+            print("PASS: pre-restore panel safety snapshot captured the changed state; original backup remained reusable.")
             return 0
         finally:
             if compose.is_file() and private_env.is_file():
