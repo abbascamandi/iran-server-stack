@@ -1704,5 +1704,143 @@ class PanelHealthTests(unittest.TestCase):
         write_metadata.assert_called_once()
 
 
+    def test_rollback_xui_recovers_candidate_state_when_previous_restore_fails(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        updated = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        backup_id = "20261226T120000Z-x-ui-1234abcd"
+        safety_id = "20261226T120100Z-x-ui-5678abcd"
+        metadata = {
+            "service": "x-ui", "reason": "pre-update", "update_result": "updated",
+            "image": previous["image"], "updated_image": updated,
+            "previous_lock": previous,
+        }
+        container = {"Config": {"Image": updated}, "State": {"Running": True}}
+        env_file = Path("/tmp/private.env")
+        stderr = io.StringIO()
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("/tmp/backup.json"), Path("/tmp/backup.tar.gz")),
+        ), patch.object(
+            operations, "validate_image_for_service",
+        ), patch.object(
+            operations, "inspect_container", return_value=container,
+        ), patch.object(
+            operations, "env_file_for", return_value=env_file,
+        ), patch.object(
+            operations.stack, "load_lock",
+            return_value={"components": {"x-ui": {"image": updated}}},
+        ), patch.object(
+            operations, "ensure_image_available",
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "_ensure_stopped",
+        ), patch.object(
+            operations, "create_snapshot", return_value={"backup_id": safety_id},
+        ) as snapshot, patch.object(
+            operations, "restore_snapshot",
+            side_effect=[
+                operations.OperationsError("injected requested snapshot restore failure"),
+                None,
+            ],
+        ) as restore, patch.object(
+            operations, "_start_with_image",
+        ) as start, patch.object(
+            operations, "_verify_started_service",
+        ) as verify, patch.object(
+            operations, "_write_lock_component",
+        ) as write_lock, patch.object(
+            operations, "write_metadata",
+        ) as write_metadata, patch.object(
+            sys, "stderr", stderr,
+        ):
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                f"Rollback did not complete; current-state safety backup={safety_id}",
+            ):
+                operations.cmd_rollback(SimpleNamespace(backup_id=backup_id, yes=True))
+
+        snapshot.assert_called_once_with("x-ui", updated, "pre-rollback")
+        self.assertEqual([entry.args[0] for entry in restore.call_args_list], [backup_id, safety_id])
+        start.assert_called_once_with("x-ui", updated, env_file)
+        verify.assert_called_once_with("x-ui")
+        write_lock.assert_not_called()
+        write_metadata.assert_not_called()
+        self.assertEqual(metadata["update_result"], "updated")
+        self.assertIn("Rollback failed: injected requested snapshot restore failure", stderr.getvalue())
+
+    def test_rollback_xui_reports_safety_backup_when_safety_recovery_also_fails(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.12.0",
+            "digest": "sha256:" + "a" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "a" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0",
+        }
+        updated = "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64
+        backup_id = "20261226T120000Z-x-ui-1234abcd"
+        safety_id = "20261226T120100Z-x-ui-5678abcd"
+        metadata = {
+            "service": "x-ui", "reason": "pre-update", "update_result": "updated",
+            "image": previous["image"], "updated_image": updated,
+            "previous_lock": previous,
+        }
+        container = {"Config": {"Image": updated}, "State": {"Running": True}}
+        stderr = io.StringIO()
+        with patch.object(
+            operations, "load_backup",
+            return_value=(metadata, Path("/tmp/backup.json"), Path("/tmp/backup.tar.gz")),
+        ), patch.object(
+            operations, "validate_image_for_service",
+        ), patch.object(
+            operations, "inspect_container", return_value=container,
+        ), patch.object(
+            operations, "env_file_for", return_value=Path("/tmp/private.env"),
+        ), patch.object(
+            operations.stack, "load_lock",
+            return_value={"components": {"x-ui": {"image": updated}}},
+        ), patch.object(
+            operations, "ensure_image_available",
+        ), patch.object(
+            operations, "confirm",
+        ), patch.object(
+            operations, "_ensure_stopped",
+        ), patch.object(
+            operations, "create_snapshot", return_value={"backup_id": safety_id},
+        ), patch.object(
+            operations, "restore_snapshot",
+            side_effect=[
+                operations.OperationsError("injected requested snapshot restore failure"),
+                operations.OperationsError("injected safety snapshot restore failure"),
+            ],
+        ), patch.object(
+            operations, "_start_with_image",
+        ), patch.object(
+            operations, "_verify_started_service",
+        ), patch.object(
+            operations, "_write_lock_component",
+        ) as write_lock, patch.object(
+            operations, "write_metadata",
+        ) as write_metadata, patch.object(
+            sys, "stderr", stderr,
+        ):
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                f"Rollback did not complete; current-state safety backup={safety_id}",
+            ):
+                operations.cmd_rollback(SimpleNamespace(backup_id=backup_id, yes=True))
+
+        self.assertIn(f"SAFETY RECOVERY FAILED: injected safety snapshot restore failure; preserve safety backup {safety_id}", stderr.getvalue())
+        write_lock.assert_not_called()
+        write_metadata.assert_not_called()
+        self.assertEqual(metadata["update_result"], "updated")
+
+
 if __name__ == "__main__":
     unittest.main()

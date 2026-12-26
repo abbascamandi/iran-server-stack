@@ -1,13 +1,13 @@
 # جهت فعلی توسعه — iran-server-stack
 
-**وضعیت main:** PR #24 ادغام شده؛ commit: `f05215ec5480f000a27fdef274744b8e0d021d76`.
+**وضعیت main:** PR #25 ادغام شده؛ commit: `daba5d36cc149304e45f75e657cbf3fb4c6e5dbd`.
 
-**هدف این مرحله:** پوشش یکپارچهٔ چرخهٔ ارتقای پنل 3x-ui و rollback پس از promotion در CI.
+**هدف این مرحله:** آزمودن مسیر شکست و بازیابی safety در rollback پنل 3x-ui.
 
-**تغییرات:** فقط تست `scripts/test_full_stack_installer_e2e.py` و این یادداشت. تست در checkout موقت، پنل v3.12.0 را نصب می‌کند، با CLI واقعی به v3.13.0 ارتقا می‌دهد، lock را promote می‌کند و rollback واقعی را اجرا می‌کند.
+**تغییرات:** دو تست واحد در `tests/test_operations.py`: شکست restore snapshot قبلی باید runtime و image کاندید را از safety snapshot بازیابی کند؛ اگر خود بازیابی safety هم شکست خورد، شناسهٔ backup حفظ و خطا گزارش شود.
 
-**معیار پذیرش:** حفظ دادهٔ SQLite/ACME/cert هنگام update؛ بازگشت image و داده و lock قبلی پس از rollback؛ عدم تغییر lock در promotion ردشده؛ نگهداری safety snapshot و backup قابل‌اعتبارسنجی. همهٔ عملیات باید از مسیر Compose همان checkout انجام شوند.
+**معیار پذیرش:** در هر دو حالت lock ارتقایافته و metadata بکاپ update نباید اشتباهاً به‌روزرسانی شوند؛ مسیر موفق recovery باید image کاندید را دوباره راه‌اندازی و verify کند.
 
-**ایمنی:** فقط داده و پورت مصنوعی در GitHub Actions؛ هیچ سرور عملیاتی، کاربر، secret یا runtime واقعی لمس نشود. کد عملیاتی و workflow تغییر نکنند.
+**ایمنی:** فقط mock و مسیرهای موقت؛ بدون Docker واقعی، سرور عملیاتی، کاربران، secret یا runtime واقعی. کد عملیاتی و workflow تغییر نکنند.
 
-**گام بعد:** بررسی تست و اجرای کامل CI روی Push و Pull Request؛ فقط پس از سبزشدن کامل، PR برای بازبینی ارائه شود. Merge نیازمند تأیید صریح است.
+**گام بعد:** اجرای تست‌های واحد و CI کامل روی Push و Pull Request؛ سپس ارائهٔ PR برای بازبینی. Merge نیازمند تأیید صریح است.
