@@ -352,9 +352,10 @@ def main() -> int:
                     raise RuntimeError("Manual panel backup did not preserve the ACME fixture")
                 if archived_cert.read().decode("utf-8") != "certificate-before-manual-backup\n":
                     raise RuntimeError("Manual panel backup did not preserve the certificate fixture")
-                extracted_db_path = checkout / "ci-manual-backup-verify.db"
-                extracted_db_path.write_bytes(archived_db.read())
+                archived_db_bytes = archived_db.read()
 
+            extracted_db_path = checkout / "ci-manual-backup-verify.db"
+            extracted_db_path.write_bytes(archived_db_bytes)
             try:
                 with sqlite3.connect(
                     f"file:{extracted_db_path}?mode=ro", uri=True, timeout=5
@@ -479,8 +480,10 @@ def main() -> int:
                     raise RuntimeError("Pre-restore safety snapshot omitted the mutated ACME state")
                 if safety_cert.read().decode("utf-8") != "certificate-mutated-after-backup\n":
                     raise RuntimeError("Pre-restore safety snapshot omitted the mutated certificate state")
-                safety_db_path = checkout / "ci-pre-restore-panel-verify.db"
-                safety_db_path.write_bytes(safety_db.read())
+                safety_db_bytes = safety_db.read()
+
+            safety_db_path = checkout / "ci-pre-restore-panel-verify.db"
+            safety_db_path.write_bytes(safety_db_bytes)
             try:
                 with sqlite3.connect(
                     f"file:{safety_db_path}?mode=ro", uri=True, timeout=5
