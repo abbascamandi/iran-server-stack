@@ -76,6 +76,44 @@ def wait_tcp(port: int, deadline: float) -> bool:
     return False
 
 
+def wait_for_health(checkout: Path, timeout: int = 240) -> str:
+    """Retry only transient external egress failures; never bypass the health contract."""
+    command = [
+        sys.executable,
+        str(checkout / "scripts" / "operations.py"),
+        "health",
+        "aether-h2",
+    ]
+    deadline = time.monotonic() + timeout
+    last_output = "health check was not attempted"
+    while time.monotonic() < deadline:
+        health = run(command, cwd=checkout, timeout=180, check=False)
+        if health.returncode == 0:
+            return health.stdout
+        last_output = health.stdout[-3000:]
+        lowered = last_output.lower()
+        if not any(
+            marker in lowered
+            for marker in (
+                "transient",
+                "timed out",
+                "temporarily unavailable",
+                "connection reset by peer",
+                "curl failed with exit code 28",
+                "curl failed with exit code 56",
+            )
+        ):
+            raise RuntimeError(
+                "Aether health check failed for a non-transient reason:\n"
+                f"{last_output}"
+            )
+        time.sleep(5)
+    raise RuntimeError(
+        "Aether egress did not become verifiable before timeout:\n"
+        f"{last_output}"
+    )
+
+
 def main() -> int:
     if os.geteuid() != 0:
         raise RuntimeError("Run this integration test with sudo on the ephemeral CI runner")
@@ -146,23 +184,7 @@ def main() -> int:
             if not wait_tcp(host_port, time.monotonic() + STARTUP_TIMEOUT):
                 raise RuntimeError("Aether loopback listener did not become ready")
 
-            health = run(
-                [
-                    sys.executable,
-                    str(checkout / "scripts" / "operations.py"),
-                    "health",
-                    "aether-h2",
-                ],
-                cwd=checkout,
-                timeout=180,
-                check=False,
-            )
-            if health.returncode != 0:
-                raise RuntimeError(
-                    "Aether end-to-end health check failed; "
-                    "the SOCKS5 HTTPS/WARP contract was not verified:\n"
-                    f"{health.stdout[-6000:]}"
-                )
+            wait_for_health(checkout)
 
             print("PASS: actual installer CLI deployed only the h2 module.")
             print("PASS: private .env permissions and Compose checkout ownership verified.")
