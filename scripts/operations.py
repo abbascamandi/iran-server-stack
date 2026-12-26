@@ -857,8 +857,14 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
         if metadata is None or metadata.get("reason") != "manual-backup":
             continue
         service = metadata.get("service")
-        if isinstance(service, str):
-            by_service.setdefault(service, []).append((backup_id, metadata))
+        if not isinstance(service, str):
+            continue
+        try:
+            validate_snapshot_archive(BACKUP_DIR / metadata["archive"], service)
+        except (KeyError, OperationsError, OSError, tarfile.TarError, EOFError) as exc:
+            print(f"Protecting invalid manual backup {backup_id}; it does not count toward retention: {exc}")
+            continue
+        by_service.setdefault(service, []).append((backup_id, metadata))
     candidates = []
     for items in by_service.values():
         items.sort(key=lambda item: str(item[1].get("created_at", "")), reverse=True)
