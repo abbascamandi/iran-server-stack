@@ -2081,5 +2081,48 @@ class PanelHealthTests(unittest.TestCase):
             changed = operations.xui_data_preservation_manifest(database)
             self.assertNotEqual(changed, before)
 
+    def test_v313_shadowsocks_legacy_cipher_rewrites_are_canonical_but_supported_cipher_changes_are_detected(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Path(temp_dir) / "x-ui.db"
+            with sqlite3.connect(database) as connection:
+                connection.execute("""
+                    CREATE TABLE inbounds (
+                        id INTEGER PRIMARY KEY, remark TEXT, enable INTEGER, port INTEGER,
+                        protocol TEXT, settings TEXT
+                    )
+                """)
+                connection.execute("CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT)")
+                connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password TEXT)")
+                connection.execute("INSERT INTO users VALUES (1, 'admin', 'credential-hash')")
+                connection.execute(
+                    "INSERT INTO inbounds VALUES (1, 'legacy-ss', 1, 8388, 'shadowsocks', ?)",
+                    (json.dumps({
+                        "method": "2022-blake3-chacha20-poly1305",
+                        "clients": [{"password": "client-secret", "method": "none"}],
+                    }),),
+                )
+            before = operations.xui_data_preservation_manifest(database)
+            with sqlite3.connect(database) as connection:
+                connection.execute(
+                    "UPDATE inbounds SET settings=? WHERE id=1",
+                    (json.dumps({
+                        "method": "2022-blake3-aes-256-gcm",
+                        "clients": [{"password": "client-secret", "method": "chacha20-ietf-poly1305"}],
+                    }),),
+                )
+            migrated = operations.xui_data_preservation_manifest(database)
+            self.assertEqual(migrated, before)
+            with sqlite3.connect(database) as connection:
+                connection.execute(
+                    "UPDATE inbounds SET settings=? WHERE id=1",
+                    (json.dumps({
+                        "method": "2022-blake3-aes-128-gcm",
+                        "clients": [{"password": "client-secret", "method": "chacha20-ietf-poly1305"}],
+                    }),),
+                )
+            changed_cipher = operations.xui_data_preservation_manifest(database)
+            self.assertNotEqual(changed_cipher, before)
+
 if __name__ == "__main__":
     unittest.main()

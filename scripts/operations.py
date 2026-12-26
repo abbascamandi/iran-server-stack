@@ -820,12 +820,19 @@ def xui_data_preservation_manifest(db_path: Path) -> dict[str, Any]:
             if protocol == "vmess" and str(client.get("security") or "").lower() in {"none", "zero"}:
                 client["security"] = "auto"
         if protocol == "shadowsocks":
-            # v3.13 carries forward upstream legacy cipher rewrites. Cipher
-            # method fields are normalized separately from client identity/secrets.
-            settings.pop("method", None)
+            def normalize_removed_cipher(method: Any) -> Any:
+                return (
+                    "chacha20-ietf-poly1305"
+                    if isinstance(method, str) and method in {"none", "plain"}
+                    else method
+                )
+
+            settings["method"] = normalize_removed_cipher(settings.get("method"))
+            if settings.get("method") == "2022-blake3-chacha20-poly1305":
+                settings["method"] = "2022-blake3-aes-256-gcm"
             for client in clients:
-                if isinstance(client, dict):
-                    client.pop("method", None)
+                if isinstance(client, dict) and "method" in client:
+                    client["method"] = normalize_removed_cipher(client.get("method"))
         return settings
 
     try:
