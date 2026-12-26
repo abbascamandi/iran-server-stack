@@ -1035,6 +1035,8 @@ def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
 
 
 def write_metadata(path: Path, metadata: dict[str, Any]) -> None:
+    if path.parent != BACKUP_DIR:
+        raise OperationsError("Metadata path must be inside the backup directory")
     if BACKUP_DIR.is_symlink():
         raise OperationsError("Backup directory must not be a symlink")
     BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
