@@ -544,13 +544,11 @@ def main() -> int:
                 raise RuntimeError("rollback-release unexpectedly accepted an unsafe backup archive")
             if "Unexpected path in backup archive: unexpected/outside.txt" not in failed_rollback.stdout:
                 raise RuntimeError(
-                    "Group rollback did not fail at the intended archive-safety check:" + chr(10)
-                    f"{failed_rollback.stdout[-8000:]}"
+                    f"Group rollback did not fail at the intended archive-safety check:\n{failed_rollback.stdout[-8000:]}"
                 )
             if "Release rollback did not complete; the active lock was not changed" not in failed_rollback.stdout:
                 raise RuntimeError(
-                    "Group rollback failure did not report its guarded recovery outcome:" + chr(10)
-                    f"{failed_rollback.stdout[-8000:]}"
+                    f"Group rollback failure did not report its guarded recovery outcome:\n{failed_rollback.stdout[-8000:]}"
                 )
 
             lock_after_recovery = json.loads(
