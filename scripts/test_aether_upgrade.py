@@ -23,6 +23,15 @@ BACKUP_ID_PATTERN = re.compile(
     r"(?:Rollback snapshot retained|Pre-update backup):\s*"
     r"([0-9]{8}T[0-9]{6}Z-aether-h2-[0-9a-f]{8})"
 )
+MANUAL_BACKUP_ID_PATTERN = re.compile(
+    r"Backup created:\s*"
+    r"([0-9]{8}T[0-9]{6}Z-aether-h2-[0-9a-f]{8})"
+)
+PRE_RESTORE_BACKUP_ID_PATTERN = re.compile(
+    r"Pre-restore safety snapshot:\s*"
+    r"([0-9]{8}T[0-9]{6}Z-aether-h2-[0-9a-f]{8})"
+)
+SENTINEL_CONTENT = "preserve this file across manual restore, update and rollback\n"
 
 
 def run(
@@ -254,8 +263,154 @@ def main() -> int:
                 raise RuntimeError("Aether runtime data directory was not created")
             sentinel = checkout / SENTINEL_RELATIVE
             sentinel.parent.mkdir(parents=True, exist_ok=True)
-            sentinel.write_text("preserve this file across update and rollback\n", encoding="utf-8")
+            sentinel.write_text(SENTINEL_CONTENT, encoding="utf-8")
             os.chmod(sentinel, 0o600)
+
+            # Exercise the public manual backup/restore commands on the real
+            # baseline container before beginning the image-update scenario.
+            manual_backup = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "backup",
+                    SERVICE,
+                    "--yes",
+                ],
+                cwd=checkout,
+                timeout=300,
+                check=False,
+            )
+            if manual_backup.returncode != 0:
+                raise RuntimeError(f"Manual Aether backup failed:\n{manual_backup.stdout[-8000:]}")
+            manual_match = MANUAL_BACKUP_ID_PATTERN.search(manual_backup.stdout)
+            if not manual_match:
+                raise RuntimeError("Manual backup did not report its backup ID")
+            manual_backup_id = manual_match.group(1)
+
+            manual_metadata_path = backup_directory / f"{manual_backup_id}.json"
+            manual_archive_path = backup_directory / f"{manual_backup_id}.tar.gz"
+            manual_metadata_bytes = manual_metadata_path.read_bytes()
+            manual_archive_bytes = manual_archive_path.read_bytes()
+            manual_metadata = json.loads(manual_metadata_bytes.decode("utf-8"))
+            if (
+                manual_metadata.get("service") != SERVICE
+                or manual_metadata.get("reason") != "manual-backup"
+                or manual_metadata.get("image") != baseline_image
+                or manual_metadata.get("restorable") is not True
+                or manual_metadata.get("backup_id") != manual_backup_id
+            ):
+                raise RuntimeError("Manual backup metadata does not describe the installed Aether baseline")
+            for path in (manual_metadata_path, manual_archive_path):
+                if path.stat().st_mode & 0o777 != 0o600:
+                    raise RuntimeError(f"Manual backup file {path.name} is not private (mode 0600)")
+            if backup_directory.stat().st_mode & 0o777 != 0o700:
+                raise RuntimeError("Backup directory is not private (mode 0700)")
+            with tarfile.open(manual_archive_path, "r:gz") as archive:
+                if SENTINEL_RELATIVE.as_posix() not in archive.getnames():
+                    raise RuntimeError("Manual backup omitted the synthetic runtime sentinel")
+                archived_sentinel = archive.extractfile(SENTINEL_RELATIVE.as_posix())
+                if archived_sentinel is None or archived_sentinel.read().decode("utf-8") != SENTINEL_CONTENT:
+                    raise RuntimeError("Manual backup did not preserve the original sentinel contents")
+
+            verify_manual_backup = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "backup-verify",
+                    manual_backup_id,
+                ],
+                cwd=checkout,
+                timeout=120,
+                check=False,
+            )
+            if (
+                verify_manual_backup.returncode != 0
+                or "checksum and gzip/tar readability verified" not in verify_manual_backup.stdout
+            ):
+                raise RuntimeError(
+                    f"Manual backup verification failed:\n{verify_manual_backup.stdout[-5000:]}"
+                )
+
+            sentinel.write_text("mutated after manual backup\n", encoding="utf-8")
+            after_backup_file = runtime_data / "manual-restore-remove-this.txt"
+            after_backup_file.write_text("this file must not survive restoration\n", encoding="utf-8")
+            manual_restore = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "restore-backup",
+                    manual_backup_id,
+                    "--yes",
+                ],
+                cwd=checkout,
+                timeout=600,
+                check=False,
+            )
+            if manual_restore.returncode != 0:
+                raise RuntimeError(f"Manual Aether restore failed:\n{manual_restore.stdout[-8000:]}")
+            pre_restore_match = PRE_RESTORE_BACKUP_ID_PATTERN.search(manual_restore.stdout)
+            if not pre_restore_match:
+                raise RuntimeError("Manual restore did not report its pre-restore safety snapshot")
+            pre_restore_id = pre_restore_match.group(1)
+
+            assert_container_image(baseline_image)
+            wait_for_tcp(port)
+            wait_for_health(checkout)
+            if sentinel.read_text(encoding="utf-8") != SENTINEL_CONTENT:
+                raise RuntimeError("Manual restore did not recover the original runtime sentinel")
+            if after_backup_file.exists():
+                raise RuntimeError("Manual restore left a file that was created after the backup")
+
+            pre_restore_metadata_path = backup_directory / f"{pre_restore_id}.json"
+            pre_restore_archive_path = backup_directory / f"{pre_restore_id}.tar.gz"
+            pre_restore_metadata = json.loads(
+                pre_restore_metadata_path.read_text(encoding="utf-8")
+            )
+            if (
+                pre_restore_metadata.get("service") != SERVICE
+                or pre_restore_metadata.get("reason") != "pre-restore"
+                or pre_restore_metadata.get("image") != baseline_image
+                or pre_restore_metadata.get("restorable") is not True
+            ):
+                raise RuntimeError("Manual restore did not retain the expected pre-restore safety snapshot")
+            for path in (pre_restore_metadata_path, pre_restore_archive_path):
+                if not path.is_file() or path.stat().st_mode & 0o777 != 0o600:
+                    raise RuntimeError(f"Pre-restore safety backup {path.name} is missing or not private")
+            with tarfile.open(pre_restore_archive_path, "r:gz") as archive:
+                members = set(archive.getnames())
+                if SENTINEL_RELATIVE.as_posix() not in members:
+                    raise RuntimeError("Pre-restore safety snapshot omitted the modified sentinel")
+                if after_backup_file.relative_to(checkout).as_posix() not in members:
+                    raise RuntimeError("Pre-restore safety snapshot omitted the post-backup file")
+                archived_mutated_sentinel = archive.extractfile(SENTINEL_RELATIVE.as_posix())
+                archived_post_backup_file = archive.extractfile(
+                    after_backup_file.relative_to(checkout).as_posix()
+                )
+                if archived_mutated_sentinel is None or archived_mutated_sentinel.read() != b"mutated after manual backup\n":
+                    raise RuntimeError("Pre-restore safety snapshot did not capture the modified sentinel contents")
+                if archived_post_backup_file is None or archived_post_backup_file.read() != b"this file must not survive restoration\n":
+                    raise RuntimeError("Pre-restore safety snapshot did not capture the post-backup file contents")
+
+            if manual_metadata_path.read_bytes() != manual_metadata_bytes:
+                raise RuntimeError("Manual restore unexpectedly modified the requested backup metadata")
+            if manual_archive_path.read_bytes() != manual_archive_bytes:
+                raise RuntimeError("Manual restore unexpectedly modified the requested backup archive")
+            verify_manual_backup_after_restore = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "backup-verify",
+                    manual_backup_id,
+                ],
+                cwd=checkout,
+                timeout=120,
+                check=False,
+            )
+            if verify_manual_backup_after_restore.returncode != 0:
+                raise RuntimeError(
+                    "Manual backup was not reusable after restore:\n"
+                    f"{verify_manual_backup_after_restore.stdout[-5000:]}"
+                )
 
             update_command = [
                 sys.executable,
@@ -317,7 +472,7 @@ def main() -> int:
             assert_container_image(candidate_image)
             wait_for_tcp(port)
             wait_for_health(checkout)
-            if sentinel.read_text(encoding="utf-8") != "preserve this file across update and rollback\n":
+            if sentinel.read_text(encoding="utf-8") != SENTINEL_CONTENT:
                 raise RuntimeError("Runtime data sentinel changed or disappeared after update")
 
             metadata_path = backup_directory / f"{backup_id}.json"
@@ -338,6 +493,38 @@ def main() -> int:
                 if SENTINEL_RELATIVE.as_posix() not in archive.getnames():
                     raise RuntimeError("Pre-update snapshot does not contain the runtime preservation fixture")
 
+            # A manual backup from the baseline must not be applied to the
+            # candidate image: doing so could cross a runtime data-schema boundary.
+            mismatched_manual_restore = run(
+                [
+                    sys.executable,
+                    str(checkout / "scripts" / "operations.py"),
+                    "restore-backup",
+                    manual_backup_id,
+                    "--yes",
+                ],
+                cwd=checkout,
+                timeout=180,
+                check=False,
+            )
+            if mismatched_manual_restore.returncode == 0:
+                raise RuntimeError("Manual restore unexpectedly accepted a backup from a different image")
+            if "Backup image differs from the running container" not in mismatched_manual_restore.stdout:
+                raise RuntimeError(
+                    f"Image-mismatched manual restore failed for an unexpected reason:\n"
+                    f"{mismatched_manual_restore.stdout[-5000:]}"
+                )
+            assert_container_image(candidate_image)
+            wait_for_tcp(port)
+            wait_for_health(checkout)
+            if sentinel.read_text(encoding="utf-8") != SENTINEL_CONTENT:
+                raise RuntimeError("Rejected image-mismatched restore changed candidate runtime data")
+            current_lock = json.loads(
+                (checkout / "versions.lock.json").read_text(encoding="utf-8")
+            )
+            if current_lock["components"]["aether"]["image"] != baseline_image:
+                raise RuntimeError("Rejected image-mismatched restore unexpectedly changed the active lock")
+
             rollback = run(
                 [
                     sys.executable,
@@ -356,7 +543,7 @@ def main() -> int:
             assert_container_image(baseline_image)
             wait_for_tcp(port)
             wait_for_health(checkout)
-            if sentinel.read_text(encoding="utf-8") != "preserve this file across update and rollback\n":
+            if sentinel.read_text(encoding="utf-8") != SENTINEL_CONTENT:
                 raise RuntimeError("Runtime data sentinel was not restored by rollback")
 
             final_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -373,6 +560,8 @@ def main() -> int:
                 raise RuntimeError("Aether rollback unexpectedly changed the active image lock")
 
             print(f"PASS: installed official Aether {BASELINE_VERSION} by digest.")
+            print("PASS: manual backup/verify/restore recovered baseline data and retained a private pre-restore snapshot.")
+            print("PASS: manual restore refused a backup created for a different running image without changing the candidate.")
             print(f"PASS: operations.py updated only {SERVICE} to {candidate_version} by digest.")
             print("PASS: pre-update snapshot captured private runtime data and retained mode 0600.")
             print("PASS: real rollback restored the previous image and runtime preservation fixture.")
