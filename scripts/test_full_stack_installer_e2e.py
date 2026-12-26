@@ -64,6 +64,44 @@ def run(
     return result
 
 
+def wait_for_aether_health(checkout: Path, service: str, timeout: int = 240) -> str:
+    """Retry only transient external egress failures; the health contract remains strict."""
+    command = [
+        sys.executable,
+        str(checkout / "scripts" / "operations.py"),
+        "health",
+        service,
+    ]
+    deadline = time.monotonic() + timeout
+    last_output = "health check was not attempted"
+    while time.monotonic() < deadline:
+        health = run(command, cwd=checkout, timeout=180, check=False)
+        if health.returncode == 0:
+            return health.stdout
+        last_output = health.stdout[-3000:]
+        lowered = last_output.lower()
+        if not any(
+            marker in lowered
+            for marker in (
+                "transient",
+                "timed out",
+                "temporarily unavailable",
+                "connection reset by peer",
+                "curl failed with exit code 28",
+                "curl failed with exit code 56",
+            )
+        ):
+            raise RuntimeError(
+                f"{service} health check failed for a non-transient reason:\n"
+                f"{last_output}"
+            )
+        time.sleep(5)
+    raise RuntimeError(
+        f"{service} egress did not become verifiable within {timeout} seconds:\n"
+        f"{last_output}"
+    )
+
+
 def prepare_isolated_checkout(destination: Path, ports: dict[str, int]) -> None:
     def ignore(_directory: str, names: list[str]) -> set[str]:
         excluded = {".git", ".env", ".generated", "runtime", "__pycache__"}
@@ -606,21 +644,7 @@ def main() -> int:
                     raise RuntimeError(f"{label} listener did not become ready")
 
             for service in ("aether-h2", "aether-psiphon"):
-                health = run(
-                    [
-                        sys.executable,
-                        str(checkout / "scripts" / "operations.py"),
-                        "health",
-                        service,
-                    ],
-                    cwd=checkout,
-                    timeout=180,
-                    check=False,
-                )
-                if health.returncode != 0:
-                    raise RuntimeError(
-                        f"{service} end-to-end health check failed:\n{health.stdout[-6000:]}"
-                    )
+                wait_for_aether_health(checkout, service)
 
             status, detail = operations.panel_application_health(
                 panel_port,

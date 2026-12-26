@@ -1850,6 +1850,55 @@ class PanelHealthTests(unittest.TestCase):
                     retained_counts[metadata["service"]] = retained_counts.get(metadata["service"], 0) + 1
                 self.assertEqual(retained_counts, {"aether-h2": 1, "x-ui": 1})
 
+    def test_backup_prune_does_not_count_structurally_invalid_backup_toward_retention(self):
+        invalid_id = "20261218T000000Z-aether-h2-deadbeef"
+        older_valid_id = "20261219T000000Z-aether-h2-aaaabbbb"
+        newest_valid_id = "20261220T000000Z-aether-h2-ccccdddd"
+        records = [
+            (invalid_id, {
+                "archive": invalid_id + ".tar.gz",
+                "service": "aether-h2",
+                "reason": "manual-backup",
+                "created_at": "2026-12-26T00:00:00+00:00",
+            }, None),
+            (older_valid_id, {
+                "archive": older_valid_id + ".tar.gz",
+                "service": "aether-h2",
+                "reason": "manual-backup",
+                "created_at": "2026-12-19T00:00:00+00:00",
+            }, None),
+            (newest_valid_id, {
+                "archive": newest_valid_id + ".tar.gz",
+                "service": "aether-h2",
+                "reason": "manual-backup",
+                "created_at": "2026-12-20T00:00:00+00:00",
+            }, None),
+        ]
+        output = io.StringIO()
+        with (
+            patch.object(operations, "_backup_inventory", return_value=records),
+            patch.object(
+                operations,
+                "validate_snapshot_archive",
+                side_effect=[
+                    operations.OperationsError("Required directory missing"),
+                    None,
+                    None,
+                ],
+            ) as validate,
+            redirect_stdout(output),
+        ):
+            result = operations.cmd_backup_prune(
+                SimpleNamespace(keep=1, apply=False, yes=False)
+            )
+
+        self.assertEqual(result, 0)
+        self.assertIn(invalid_id, output.getvalue())
+        self.assertIn("does not count toward retention", output.getvalue())
+        self.assertIn(older_valid_id, output.getvalue())
+        self.assertNotIn(newest_valid_id, output.getvalue())
+        self.assertEqual(validate.call_count, 3)
+
     def test_backup_prune_rejects_keep_below_one_before_inventory(self):
         with patch.object(operations, "_backup_inventory") as inventory:
             with self.assertRaisesRegex(operations.OperationsError, "--keep must be at least 1"):
@@ -2236,13 +2285,16 @@ class PanelHealthTests(unittest.TestCase):
             (backup_dir / f"{retained_id}.tar.gz").write_bytes(b"retained archive")
 
             inventory = [
-                (valid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-20T00:00:00+00:00"}, None),
-                (invalid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-19T00:00:00+00:00"}, None),
-                (retained_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-21T00:00:00+00:00"}, None),
+                (valid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-20T00:00:00+00:00", "archive": f"{valid_id}.tar.gz"}, None),
+                (invalid_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-19T00:00:00+00:00", "archive": f"{invalid_id}.tar.gz"}, None),
+                (retained_id, {"service": "aether-h2", "reason": "manual-backup", "created_at": "2026-12-21T00:00:00+00:00", "archive": f"{retained_id}.tar.gz"}, None),
             ]
-            with patch.object(operations, "BACKUP_DIR", backup_dir), \
-                 patch.object(operations, "_backup_inventory", return_value=inventory), \
-                 patch.object(operations, "confirm") as confirm:
+            with (
+                patch.object(operations, "BACKUP_DIR", backup_dir),
+                patch.object(operations, "_backup_inventory", return_value=inventory),
+                patch.object(operations, "validate_snapshot_archive", return_value=[]),
+                patch.object(operations, "confirm") as confirm,
+            ):
                 with self.assertRaisesRegex(
                     operations.OperationsError,
                     f"Refusing to prune symlinked backup: {invalid_id}",
