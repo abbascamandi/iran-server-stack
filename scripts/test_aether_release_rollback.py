@@ -302,7 +302,7 @@ def inject_unsafe_backup_member(checkout: Path, backup_id: str) -> tuple[bytes, 
     metadata = json.loads(original_metadata.decode("utf-8"))
     metadata["archive_sha256"] = hashlib.sha256(corrupted_archive).hexdigest()
     metadata_path.write_text(
-        json.dumps(metadata, indent=2, sort_keys=True) + "\\n",
+        json.dumps(metadata, indent=2, sort_keys=True) + chr(10),
         encoding="utf-8",
     )
     os.chmod(metadata_path, 0o600)
@@ -544,12 +544,12 @@ def main() -> int:
                 raise RuntimeError("rollback-release unexpectedly accepted an unsafe backup archive")
             if "Unexpected path in backup archive: unexpected/outside.txt" not in failed_rollback.stdout:
                 raise RuntimeError(
-                    "Group rollback did not fail at the intended archive-safety check:\\n"
+                    "Group rollback did not fail at the intended archive-safety check:" + chr(10)
                     f"{failed_rollback.stdout[-8000:]}"
                 )
             if "Release rollback did not complete; the active lock was not changed" not in failed_rollback.stdout:
                 raise RuntimeError(
-                    "Group rollback failure did not report its guarded recovery outcome:\\n"
+                    "Group rollback failure did not report its guarded recovery outcome:" + chr(10)
                     f"{failed_rollback.stdout[-8000:]}"
                 )
 
