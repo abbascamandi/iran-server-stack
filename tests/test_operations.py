@@ -2094,6 +2094,48 @@ class PanelHealthTests(unittest.TestCase):
 
 
 
+    def test_backup_reports_snapshot_and_restart_failures_together(self):
+        container = {
+            "Config": {"Image": "ghcr.io/example/aether@sha256:" + "a" * 64},
+            "State": {"Running": True},
+        }
+        with __import__("contextlib").ExitStack() as stack:
+            stack.enter_context(patch.object(operations.stack, "render"))
+            stack.enter_context(patch.object(operations, "inspect_container", return_value=container))
+            stack.enter_context(patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")))
+            stack.enter_context(patch.object(operations, "validate_image_for_service"))
+            stack.enter_context(patch.object(operations, "confirm"))
+            stack.enter_context(patch.object(operations, "_container_running", return_value=True))
+            stack.enter_context(patch.object(operations, "require_backup_space"))
+            compose = stack.enter_context(patch.object(operations, "run_compose", side_effect=[None, operations.OperationsError("restart failed")]))
+            stack.enter_context(patch.object(operations, "create_snapshot", side_effect=operations.OperationsError("snapshot failed")))
+            with self.assertRaisesRegex(operations.OperationsError,
+                "Backup snapshot failed for aether-h2: snapshot failed. Restart also failed: restart failed"):
+                operations.cmd_backup(SimpleNamespace(service="aether-h2", yes=True))
+        self.assertEqual(compose.call_count, 2)
+        self.assertEqual(compose.call_args_list[0].args[1], ["stop", "aether-h2"])
+        self.assertEqual(compose.call_args_list[1].args[1], ["start", "aether-h2"])
+
+    def test_backup_reports_retained_backup_when_restart_fails(self):
+        container = {
+            "Config": {"Image": "ghcr.io/example/aether@sha256:" + "a" * 64},
+            "State": {"Running": True},
+        }
+        metadata = {"backup_id": "20261226T120000Z-aether-h2-1234abcd", "archive": "backup.tar.gz"}
+        with __import__("contextlib").ExitStack() as stack:
+            stack.enter_context(patch.object(operations.stack, "render"))
+            stack.enter_context(patch.object(operations, "inspect_container", return_value=container))
+            stack.enter_context(patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")))
+            stack.enter_context(patch.object(operations, "validate_image_for_service"))
+            stack.enter_context(patch.object(operations, "confirm"))
+            stack.enter_context(patch.object(operations, "_container_running", return_value=True))
+            stack.enter_context(patch.object(operations, "require_backup_space"))
+            compose = stack.enter_context(patch.object(operations, "run_compose", side_effect=[None, operations.OperationsError("restart failed")]))
+            stack.enter_context(patch.object(operations, "create_snapshot", return_value=metadata))
+            with self.assertRaisesRegex(operations.OperationsError,
+                "Backup 20261226T120000Z-aether-h2-1234abcd was created and retained, but aether-h2 failed to restart"):
+                operations.cmd_backup(SimpleNamespace(service="aether-h2", yes=True))
+        self.assertEqual(compose.call_count, 2)
     def test_backup_prune_preflights_all_candidates_before_deleting_any(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             backup_dir = Path(temp_dir)
