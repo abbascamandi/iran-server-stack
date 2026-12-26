@@ -1305,24 +1305,24 @@ class OperationsTests(unittest.TestCase):
             operations.OperationsError("injected Psiphon safety recovery failure"),
         ]
 
-        with patch.object(operations, "stack") as stack_mock, \\
-             patch.object(operations, "service_names", return_value=["aether-h2", "aether-psiphon", "x-ui"]), \\
-             patch.object(operations, "load_backup", side_effect=lambda backup_id: (records[backup_id], Path(backup_id + ".json"), Path(backup_id + ".tar.gz"))), \\
-             patch.object(operations, "validate_image_for_service"), \\
-             patch.object(operations, "inspect_container", side_effect=lambda service: containers[service]), \\
-             patch.object(operations, "_instance_host_port", side_effect=[1819, 1821]), \\
-             patch.object(operations, "tcp_listener_open", return_value=True), \\
-             patch.object(operations, "env_file_for", return_value=env_file), \\
-             patch.object(operations, "confirm"), \\
-             patch.object(operations, "ensure_image_available"), \\
-             patch.object(operations, "_ensure_stopped"), \\
-             patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \\
-             patch.object(operations, "_start_with_image"), \\
-             patch.object(operations, "_verify_started_aether"), \\
-             patch.object(operations, "restore_snapshot", side_effect=[None, operations.OperationsError("injected requested restore failure")]) as restore, \\
-             patch.object(operations, "_recover_from_safety_snapshot", side_effect=recoveries) as recover, \\
-             patch.object(operations, "write_aether_lock_item") as write_lock, \\
-             patch.object(operations, "write_metadata") as write_metadata, \\
+        with patch.object(operations, "stack") as stack_mock, \
+             patch.object(operations, "service_names", return_value=["aether-h2", "aether-psiphon", "x-ui"]), \
+             patch.object(operations, "load_backup", side_effect=lambda backup_id: (records[backup_id], Path(backup_id + ".json"), Path(backup_id + ".tar.gz"))), \
+             patch.object(operations, "validate_image_for_service"), \
+             patch.object(operations, "inspect_container", side_effect=lambda service: containers[service]), \
+             patch.object(operations, "_instance_host_port", side_effect=[1819, 1821]), \
+             patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "env_file_for", return_value=env_file), \
+             patch.object(operations, "confirm"), \
+             patch.object(operations, "ensure_image_available"), \
+             patch.object(operations, "_ensure_stopped"), \
+             patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, {"backup_id": "safe-psiphon"}]), \
+             patch.object(operations, "_start_with_image"), \
+             patch.object(operations, "_verify_started_aether"), \
+             patch.object(operations, "restore_snapshot", side_effect=[None, operations.OperationsError("injected requested restore failure")]) as restore, \
+             patch.object(operations, "_recover_from_safety_snapshot", side_effect=recoveries) as recover, \
+             patch.object(operations, "write_aether_lock_item") as write_lock, \
+             patch.object(operations, "write_metadata") as write_metadata, \
              patch.object(operations.sys, "stderr", stderr):
             stack_mock.render.return_value = None
             stack_mock.load_lock.return_value = {
