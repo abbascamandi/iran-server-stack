@@ -752,6 +752,7 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
         print("No files were changed. Re-run with --apply to delete these archives and metadata.")
         return 0
     confirm("PRUNE MANUAL BACKUPS", args.yes)
+    deletion_targets: list[tuple[str, Path, Path]] = []
     for backup_id in candidates:
         metadata_path = BACKUP_DIR / f"{backup_id}.json"
         archive_path = BACKUP_DIR / f"{backup_id}.tar.gz"
@@ -759,9 +760,14 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
             raise OperationsError(f"Refusing to prune symlinked backup: {backup_id}")
         if not metadata_path.is_file() or not archive_path.is_file():
             raise OperationsError(f"Refusing to prune incomplete backup: {backup_id}")
+        deletion_targets.append((backup_id, metadata_path, archive_path))
+
+    # Validate every target before deleting any backup, so a later invalid
+    # entry cannot leave an earlier valid backup partially pruned.
+    for _backup_id, metadata_path, archive_path in deletion_targets:
         metadata_path.unlink()
         archive_path.unlink()
-    print(f"Pruned {len(candidates)} manual backup(s).")
+    print(f"Pruned {len(deletion_targets)} manual backup(s).")
     return 0
 
 
