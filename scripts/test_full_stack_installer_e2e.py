@@ -106,17 +106,17 @@ def inspect_container(name: str) -> dict:
 
 
 
-def exercise_real_panel_promotion(checkout: Path, deployed_image: str) -> None:
-    """Exercise the real release CLI against the healthy Compose-owned panel."""
+def prepare_panel_release_fixture(checkout: Path) -> None:
+    """Install 3x-ui v3.12.0 and stage the repository's pinned v3.13.0 candidate."""
     lock_path = checkout / "versions.lock.json"
     candidate_path = checkout / "versions.lock.candidate.json"
     active_lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    original_panel = active_lock["components"]["x-ui"]
-    if original_panel.get("image") != deployed_image:
-        raise RuntimeError("Installed panel image does not match the repository's locked candidate")
-    aether_before = json.loads(json.dumps(active_lock["components"]["aether"]))
+    candidate_lock = json.loads(json.dumps(active_lock))
+    candidate_panel = candidate_lock["components"]["x-ui"]
+    if candidate_panel.get("version") != "v3.13.0":
+        raise RuntimeError("The panel release integration fixture expects the pinned v3.13.0 candidate")
 
-    repository = original_panel["repository"]
+    repository = candidate_panel["repository"]
     previous_digest = "sha256:5c7afa4188dcc2220b3f8a19993b0a8c8f9ff1804803259d3dad2595bc7c9ed5"
     active_lock["components"]["x-ui"] = {
         "repository": repository,
@@ -129,30 +129,79 @@ def exercise_real_panel_promotion(checkout: Path, deployed_image: str) -> None:
         json.dumps(active_lock, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    baseline_lock_bytes = lock_path.read_bytes()
-
-    candidate_lock = json.loads(json.dumps(active_lock))
-    wrong_digest = "sha256:" + "0" * 64
-    candidate_lock["components"]["x-ui"] = {
-        **original_panel,
-        "version": "v3.13.1",
-        "digest": wrong_digest,
-        "image": f"{repository}@{wrong_digest}",
-        "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.1",
-    }
     candidate_path.write_text(
         json.dumps(candidate_lock, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+    os.chmod(candidate_path, 0o600)
 
-    command = [
+
+def exercise_real_panel_release_rollback(checkout: Path, deployed_image: str) -> None:
+    """Run the real panel update, promotion, and promoted-release rollback CLIs."""
+    lock_path = checkout / "versions.lock.json"
+    candidate_path = checkout / "versions.lock.candidate.json"
+    backup_directory = checkout / "backups"
+    database = checkout / "runtime" / "3xui" / "x-ui.db"
+    active_lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    baseline_panel = active_lock["components"]["x-ui"]
+    aether_before = json.loads(json.dumps(active_lock["components"]["aether"]))
+    candidate_lock = json.loads(candidate_path.read_text(encoding="utf-8"))
+    candidate_panel = candidate_lock["components"]["x-ui"]
+    candidate_image = candidate_panel.get("image")
+
+    if baseline_panel.get("version") != "v3.12.0" or baseline_panel.get("image") != deployed_image:
+        raise RuntimeError("The installed panel does not match the expected v3.12.0 baseline lock")
+    if candidate_panel.get("version") != "v3.13.0" or not isinstance(candidate_image, str):
+        raise RuntimeError("The candidate lock does not contain the pinned v3.13.0 panel release")
+    if candidate_image == deployed_image or "@sha256:" not in candidate_image:
+        raise RuntimeError("The panel candidate must be a different digest-pinned image")
+
+    baseline_lock_bytes = lock_path.read_bytes()
+    candidate_bytes = candidate_path.read_bytes()
+    database_key = "ci-panel-release-rollback-sentinel"
+    database_before = "database-state-before-panel-update"
+    acme_before = checkout / "runtime" / "acme" / "ci-panel-release-rollback.txt"
+    cert_before = checkout / "runtime" / "certs" / "ci-panel-release-rollback.txt"
+    acme_before.write_text("acme-state-before-panel-update\n", encoding="utf-8")
+    cert_before.write_text("certificate-state-before-panel-update\n", encoding="utf-8")
+    with sqlite_connection(database, timeout=10) as db:
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?, ?)",
+            (database_key, database_before),
+        )
+        db.commit()
+
+    def container_signature(container: dict) -> tuple:
+        state = container.get("State") or {}
+        return (
+            container.get("Id"),
+            state.get("StartedAt"),
+            container.get("RestartCount"),
+            (container.get("Config") or {}).get("Image"),
+        )
+
+    # A candidate that is not deployed must be rejected without changing the lock.
+    invalid_lock = json.loads(candidate_bytes.decode("utf-8"))
+    wrong_digest = "sha256:" + "0" * 64
+    invalid_lock["components"]["x-ui"] = {
+        **candidate_panel,
+        "version": "v3.13.1",
+        "digest": wrong_digest,
+        "image": f"{candidate_panel['repository']}@{wrong_digest}",
+        "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.1",
+    }
+    candidate_path.write_text(
+        json.dumps(invalid_lock, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    promote_command = [
         sys.executable,
         str(checkout / "scripts" / "releases.py"),
         "promote",
         "x-ui",
     ]
     rejected = run(
-        command,
+        promote_command,
         cwd=checkout,
         input_text="PROMOTE x-ui\n",
         timeout=180,
@@ -160,69 +209,224 @@ def exercise_real_panel_promotion(checkout: Path, deployed_image: str) -> None:
     )
     if rejected.returncode != 2 or "x-ui-panel is not running the candidate image" not in rejected.stdout:
         raise RuntimeError(
-            "Real panel promotion did not reject a candidate image that was not deployed:\n"
+            "Promotion did not reject an undeployed panel candidate:\n"
             f"{rejected.stdout[-5000:]}"
         )
     if lock_path.read_bytes() != baseline_lock_bytes:
         raise RuntimeError("Rejected panel promotion unexpectedly changed the active lock")
+    candidate_path.write_bytes(candidate_bytes)
 
-    candidate_path.write_text(
-        json.dumps(
-            {**candidate_lock, "components": {
-                **candidate_lock["components"], "x-ui": original_panel
-            }},
-            ensure_ascii=False,
-            indent=2,
-        ) + "\n",
-        encoding="utf-8",
+    # Use the real operations CLI to migrate the Compose-owned panel and capture
+    # its pre-update runtime plus previous lock item.
+    update = run(
+        [
+            sys.executable,
+            str(checkout / "scripts" / "operations.py"),
+            "update-x-ui",
+            "--yes",
+        ],
+        cwd=checkout,
+        timeout=900,
+        check=False,
     )
-    candidate_bytes = candidate_path.read_bytes()
-
-    before_container = inspect_container("x-ui-panel")
-    before_state = before_container.get("State") or {}
-    before_signature = (
-        before_container.get("Id"),
-        before_state.get("StartedAt"),
-        before_container.get("RestartCount"),
-        (before_container.get("Config") or {}).get("Image"),
+    if update.returncode != 0:
+        raise RuntimeError(f"Real 3x-ui update CLI failed:\n{update.stdout[-10000:]}")
+    backup_match = re.search(
+        r"(?m)^Rollback snapshot retained: ([0-9]{8}T[0-9]{6}Z-x-ui-[0-9a-f]{8})$",
+        update.stdout,
     )
+    if not backup_match:
+        raise RuntimeError("3x-ui update did not report its pre-update rollback snapshot")
+    update_backup_id = backup_match.group(1)
+    update_metadata_path = backup_directory / f"{update_backup_id}.json"
+    update_archive_path = backup_directory / f"{update_backup_id}.tar.gz"
+    update_metadata = json.loads(update_metadata_path.read_text(encoding="utf-8"))
+    if (
+        update_metadata.get("service") != "x-ui"
+        or update_metadata.get("reason") != "pre-update"
+        or update_metadata.get("image") != deployed_image
+        or update_metadata.get("updated_image") != candidate_image
+        or update_metadata.get("previous_lock") != baseline_panel
+        or update_metadata.get("update_result") != "updated"
+        or update_metadata.get("restorable") is not True
+    ):
+        raise RuntimeError("Real panel update did not create a valid paired rollback snapshot")
+    for path in (update_metadata_path, update_archive_path):
+        if not path.is_file() or path.stat().st_mode & 0o777 != 0o600:
+            raise RuntimeError(f"Panel update backup {path.name} is missing or not private")
 
+    updated_container = inspect_container("x-ui-panel")
+    if (
+        not (updated_container.get("State") or {}).get("Running")
+        or (updated_container.get("Config") or {}).get("Image") != candidate_image
+    ):
+        raise RuntimeError("The real panel update did not leave the v3.13.0 candidate running")
+    wait_for_panel_health(checkout)
+    with sqlite_connection(database, timeout=10) as db:
+        upgraded_sentinel = db.execute(
+            "SELECT value FROM settings WHERE key = ?", (database_key,)
+        ).fetchall()
+    if upgraded_sentinel != [(database_before,)]:
+        raise RuntimeError("The panel update did not preserve the pre-update SQLite sentinel")
+    if acme_before.read_text(encoding="utf-8") != "acme-state-before-panel-update\n":
+        raise RuntimeError("The panel update changed the ACME fixture")
+    if cert_before.read_text(encoding="utf-8") != "certificate-state-before-panel-update\n":
+        raise RuntimeError("The panel update changed the certificate fixture")
+
+    # Change candidate runtime state so rollback must restore the paired snapshot.
+    database_candidate = "database-state-created-by-panel-candidate"
+    with sqlite_connection(database, timeout=10) as db:
+        db.execute(
+            "UPDATE settings SET value = ? WHERE key = ?",
+            (database_candidate, database_key),
+        )
+        db.commit()
+    acme_before.write_text("acme-state-created-by-panel-candidate\n", encoding="utf-8")
+    cert_before.write_text("certificate-state-created-by-panel-candidate\n", encoding="utf-8")
+    acme_candidate_only = checkout / "runtime" / "acme" / "ci-panel-candidate-only.txt"
+    cert_candidate_only = checkout / "runtime" / "certs" / "ci-panel-candidate-only.txt"
+    acme_candidate_only.write_text("remove on rollback\n", encoding="utf-8")
+    cert_candidate_only.write_text("remove on rollback\n", encoding="utf-8")
+
+    candidate_container_before_promotion = inspect_container("x-ui-panel")
+    signature_before_promotion = container_signature(candidate_container_before_promotion)
     promoted = run(
-        command,
+        promote_command,
         cwd=checkout,
         input_text="PROMOTE x-ui\n",
         timeout=180,
         check=False,
     )
     if promoted.returncode != 0:
-        raise RuntimeError(f"Real 3x-ui candidate promotion failed:\n{promoted.stdout[-8000:]}")
-    if "Promoted x-ui v3.13.0 in versions.lock.json." not in promoted.stdout:
-        raise RuntimeError("Real panel promotion did not report the expected lock update")
+        raise RuntimeError(f"Real 3x-ui promotion failed:\n{promoted.stdout[-8000:]}")
+    if f"Promoted x-ui {candidate_panel['version']} in versions.lock.json." not in promoted.stdout:
+        raise RuntimeError("Panel promotion did not report the expected lock update")
     if "No containers were started, stopped, pulled, or changed." not in promoted.stdout:
-        raise RuntimeError("Promotion did not confirm its lock-only behavior")
+        raise RuntimeError("Panel promotion did not confirm its lock-only behavior")
 
     promoted_lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    if promoted_lock["components"]["x-ui"] != original_panel:
-        raise RuntimeError("Promotion did not write the deployed panel candidate to the active lock")
+    if promoted_lock["components"]["x-ui"] != candidate_panel:
+        raise RuntimeError("Panel promotion did not write the candidate to the active lock")
     if promoted_lock["components"]["aether"] != aether_before:
         raise RuntimeError("Panel promotion unexpectedly changed the Aether lock")
     if candidate_path.read_bytes() != candidate_bytes:
         raise RuntimeError("Panel promotion unexpectedly modified the candidate lock")
-
-    after_container = inspect_container("x-ui-panel")
-    after_state = after_container.get("State") or {}
-    after_signature = (
-        after_container.get("Id"),
-        after_state.get("StartedAt"),
-        after_container.get("RestartCount"),
-        (after_container.get("Config") or {}).get("Image"),
-    )
-    if after_signature != before_signature:
+    if container_signature(inspect_container("x-ui-panel")) != signature_before_promotion:
         raise RuntimeError("Panel promotion unexpectedly restarted or changed the running container")
 
-    print("PASS: real releases.py promotion rejected an undeployed panel candidate without changing the lock.")
-    print("PASS: real releases.py promotion verified the healthy Compose-owned candidate and updated only the x-ui lock.")
-    print("PASS: panel promotion left the running container, Aether lock, and candidate file unchanged.")
+    # Roll back through the real operations CLI after promotion. This must
+    # restore the pre-update database/certificates and the previous lock item.
+    rolled_back = run(
+        [
+            sys.executable,
+            str(checkout / "scripts" / "operations.py"),
+            "rollback",
+            update_backup_id,
+            "--yes",
+        ],
+        cwd=checkout,
+        timeout=900,
+        check=False,
+    )
+    if rolled_back.returncode != 0:
+        raise RuntimeError(f"Real promoted-panel rollback failed:\n{rolled_back.stdout[-10000:]}")
+    if f"Rolled back x-ui to {deployed_image}" not in rolled_back.stdout:
+        raise RuntimeError("Panel rollback did not report the previous digest-pinned image")
+    if "The active 3x-ui lock was restored to its previous image." not in rolled_back.stdout:
+        raise RuntimeError("Panel rollback did not report restoring the previously promoted lock")
+
+    restored_lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    if restored_lock["components"]["x-ui"] != baseline_panel:
+        raise RuntimeError("Panel rollback did not restore the previous x-ui lock item")
+    if restored_lock["components"]["aether"] != aether_before:
+        raise RuntimeError("Panel rollback unexpectedly changed the Aether lock")
+    if candidate_path.read_bytes() != candidate_bytes:
+        raise RuntimeError("Panel rollback unexpectedly modified the candidate file")
+
+    restored_container = inspect_container("x-ui-panel")
+    if (
+        not (restored_container.get("State") or {}).get("Running")
+        or (restored_container.get("Config") or {}).get("Image") != deployed_image
+    ):
+        raise RuntimeError("Panel rollback did not restart the previous 3x-ui image")
+    wait_for_panel_health(checkout)
+    with sqlite_connection(database, timeout=10) as db:
+        restored_sentinel = db.execute(
+            "SELECT value FROM settings WHERE key = ?", (database_key,)
+        ).fetchall()
+    if restored_sentinel != [(database_before,)]:
+        raise RuntimeError("Panel rollback did not restore the pre-update SQLite state")
+    if acme_before.read_text(encoding="utf-8") != "acme-state-before-panel-update\n":
+        raise RuntimeError("Panel rollback did not restore the pre-update ACME state")
+    if cert_before.read_text(encoding="utf-8") != "certificate-state-before-panel-update\n":
+        raise RuntimeError("Panel rollback did not restore the pre-update certificate state")
+    if acme_candidate_only.exists() or cert_candidate_only.exists():
+        raise RuntimeError("Panel rollback left candidate-only ACME or certificate files")
+
+    rolled_back_metadata = json.loads(update_metadata_path.read_text(encoding="utf-8"))
+    if rolled_back_metadata.get("update_result") != "rolled-back":
+        raise RuntimeError("Panel rollback did not finalize the pre-update backup metadata")
+    safety_match = re.search(
+        r"(?m)^Current-state safety snapshot retained: ([0-9]{8}T[0-9]{6}Z-x-ui-[0-9a-f]{8})$",
+        rolled_back.stdout,
+    )
+    if not safety_match:
+        raise RuntimeError("Panel rollback did not retain its pre-rollback safety snapshot")
+    safety_id = safety_match.group(1)
+    safety_metadata_path = backup_directory / f"{safety_id}.json"
+    safety_archive_path = backup_directory / f"{safety_id}.tar.gz"
+    safety_metadata = json.loads(safety_metadata_path.read_text(encoding="utf-8"))
+    if (
+        safety_metadata.get("reason") != "pre-rollback"
+        or safety_metadata.get("image") != candidate_image
+        or safety_metadata.get("service") != "x-ui"
+    ):
+        raise RuntimeError("Panel rollback safety snapshot metadata is incorrect")
+    for path in (safety_metadata_path, safety_archive_path):
+        if not path.is_file() or path.stat().st_mode & 0o777 != 0o600:
+            raise RuntimeError(f"Panel rollback safety snapshot {path.name} is missing or not private")
+    with tarfile.open(safety_archive_path, "r:gz") as archive:
+        safety_db_file = archive.extractfile("runtime/3xui/x-ui.db")
+        safety_acme_file = archive.extractfile("runtime/acme/ci-panel-release-rollback.txt")
+        safety_cert_file = archive.extractfile("runtime/certs/ci-panel-release-rollback.txt")
+        if safety_db_file is None or safety_acme_file is None or safety_cert_file is None:
+            raise RuntimeError("Pre-rollback safety snapshot omitted panel runtime state")
+        safety_db_path = checkout / "ci-panel-pre-rollback-verify.db"
+        safety_db_path.write_bytes(safety_db_file.read())
+        try:
+            with sqlite_connection(
+                f"file:{safety_db_path}?mode=ro", uri=True, timeout=5
+            ) as db:
+                safety_sentinel = db.execute(
+                    "SELECT value FROM settings WHERE key = ?", (database_key,)
+                ).fetchall()
+            if safety_sentinel != [(database_candidate,)]:
+                raise RuntimeError("Pre-rollback safety snapshot did not capture candidate SQLite state")
+        finally:
+            safety_db_path.unlink(missing_ok=True)
+        if safety_acme_file.read().decode("utf-8") != "acme-state-created-by-panel-candidate\n":
+            raise RuntimeError("Pre-rollback safety snapshot omitted candidate ACME state")
+        if safety_cert_file.read().decode("utf-8") != "certificate-state-created-by-panel-candidate\n":
+            raise RuntimeError("Pre-rollback safety snapshot omitted candidate certificate state")
+
+    verified_backup = run(
+        [
+            sys.executable,
+            str(checkout / "scripts" / "operations.py"),
+            "backup-verify",
+            update_backup_id,
+        ],
+        cwd=checkout,
+        timeout=120,
+        check=False,
+    )
+    if verified_backup.returncode != 0:
+        raise RuntimeError("The pre-update rollback backup was not reusable after rollback")
+    print("PASS: real 3x-ui update migrated the Compose-owned panel and preserved synthetic runtime data.")
+    print("PASS: promotion changed only the x-ui lock and did not restart the panel.")
+    print("PASS: real post-promotion rollback restored the baseline image, SQLite, ACME, certificates, and previous lock.")
+    print("PASS: rollback retained a verified pre-rollback safety snapshot and the original pre-update backup.")
+
 
 def assert_loopback_binding(container: dict, container_port: int, host_port: int) -> None:
     bindings = ((container.get("HostConfig") or {}).get("PortBindings") or {}).get(
@@ -282,6 +486,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="iran-stack-full-install-e2e-") as temporary:
         checkout = Path(temporary) / "checkout"
         prepare_isolated_checkout(checkout, ports)
+        prepare_panel_release_fixture(checkout)
         compose = checkout / ".generated" / "compose.yaml"
         private_env = checkout / ".env"
 
@@ -649,7 +854,7 @@ def main() -> int:
                     f"Manual panel backup was not reusable after restore:\n{verify_after_restore.stdout[-5000:]}"
                 )
 
-            exercise_real_panel_promotion(checkout, panel_image)
+            exercise_real_panel_release_rollback(checkout, panel_image)
 
             print("PASS: installer --all deployed h2, Psiphon, and 3x-ui in one invocation.")
             print("PASS: all three containers belong to the isolated checkout and are running.")
