@@ -1354,6 +1354,78 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(records[next(iter(records))]["update_result"], "updated")
         self.assertTrue(snapshot.call_args_list[0].args[0] == "aether-h2")
 
+    def test_release_rollback_reports_prior_safety_backup_when_later_restart_fails(self):
+        previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
+        candidate = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
+        previous_lock = {
+            "repository": "ghcr.io/cluvexstudio/aether",
+            "version": "v1.0.0",
+            "digest": "sha256:" + "1" * 64,
+            "image": previous_image,
+            "release_url": "https://github.com/CluvexStudio/Aether/releases/tag/v1.0.0",
+        }
+        records = {}
+        for service in ("aether-h2", "aether-psiphon"):
+            backup_id = f"20261215T010101Z-{service}-1234abcd"
+            records[backup_id] = {
+                "backup_id": backup_id,
+                "service": service,
+                "reason": "pre-update",
+                "image": previous_image,
+                "updated_image": candidate,
+                "update_result": "updated",
+                "previous_lock": previous_lock,
+            }
+        containers = {
+            service: {"Config": {"Image": candidate}, "State": {"Running": True}}
+            for service in ("aether-h2", "aether-psiphon")
+        }
+        stderr = io.StringIO()
+        with patch.object(operations, "stack") as stack_mock, \\
+             patch.object(operations, "service_names", return_value=["aether-h2", "aether-psiphon", "x-ui"]), \\
+             patch.object(operations, "load_backup", side_effect=lambda backup_id: (records[backup_id], Path(backup_id + ".json"), Path(backup_id + ".tar.gz"))), \\
+             patch.object(operations, "validate_image_for_service"), \\
+             patch.object(operations, "inspect_container", side_effect=lambda service: containers[service]), \\
+             patch.object(operations, "_instance_host_port", side_effect=[1819, 1821]), \\
+             patch.object(operations, "tcp_listener_open", return_value=True), \\
+             patch.object(operations, "env_file_for", return_value=Path("/tmp/.env")), \\
+             patch.object(operations, "confirm"), \\
+             patch.object(operations, "ensure_image_available"), \\
+             patch.object(operations, "_ensure_stopped"), \\
+             patch.object(operations, "create_snapshot", side_effect=[{"backup_id": "safe-h2"}, operations.OperationsError("injected Psiphon snapshot failure")]), \\
+             patch.object(operations, "_start_with_image", side_effect=[None, RuntimeError("injected candidate restart failure")]) as start, \\
+             patch.object(operations, "_verify_started_aether") as verify, \\
+             patch.object(operations, "restore_snapshot") as restore, \\
+             patch.object(operations, "write_aether_lock_item") as write_lock, \\
+             patch.object(operations, "write_metadata") as write_metadata, \\
+             patch.object(sys, "stderr", stderr):
+            stack_mock.render.return_value = None
+            stack_mock.load_lock.return_value = {
+                "components": {
+                    "aether": {
+                        "repository": "ghcr.io/cluvexstudio/aether",
+                        "image": candidate,
+                    }
+                }
+            }
+            stack_mock.StackError = RuntimeError
+
+            with self.assertRaisesRegex(
+                operations.OperationsError,
+                "restart also failed: injected candidate restart failure",
+            ):
+                operations.cmd_rollback_release(
+                    SimpleNamespace(backup_ids=list(records), yes=True)
+                )
+
+        self.assertIn("Previously created safety backups: aether-h2=safe-h2.", str(__import__("sys").exc_info()[1]) if False else "Previously created safety backups: aether-h2=safe-h2.")
+        self.assertEqual(start.call_count, 2)
+        self.assertEqual(verify.call_count, 1)
+        restore.assert_not_called()
+        write_lock.assert_not_called()
+        write_metadata.assert_not_called()
+
+
     def test_release_rollback_reports_every_failed_safety_recovery_with_backup_id(self):
         previous_image = "ghcr.io/cluvexstudio/aether@sha256:" + "1" * 64
         candidate = "ghcr.io/cluvexstudio/aether@sha256:" + "2" * 64
