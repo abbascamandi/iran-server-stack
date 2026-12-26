@@ -1067,6 +1067,8 @@ def load_backup(backup_id: str) -> tuple[dict[str, Any], Path, Path]:
     archive_path = BACKUP_DIR / f"{backup_id}.tar.gz"
     if metadata_path.is_symlink() or archive_path.is_symlink():
         raise OperationsError("Backup files must not be symlinks")
+    if not metadata_path.exists():
+        raise OperationsError(f"Backup not found: {backup_id}")
     if not metadata_path.is_file():
         raise OperationsError("Backup metadata must be a regular file")
     try:
