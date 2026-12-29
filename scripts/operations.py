@@ -1652,6 +1652,61 @@ def cmd_remove_instance(args: argparse.Namespace) -> int:
         raise OperationsError(f"Removal failed; {instance_id} was restored from backup {backup_id}: {removal_error}") from removal_error
 
 
+def cmd_restore_removed_instance(args: argparse.Namespace) -> int:
+    metadata, _, _ = load_backup(args.backup_id)
+    if metadata.get("reason") != "instance-removal":
+        raise OperationsError("restore-removed-instance accepts only instance-removal backups")
+    service = metadata["service"]
+    instance_id = _service_id(service)
+    manifest_path = ROOT / "aether" / "instances" / f"{instance_id}.json"
+    if manifest_path.exists() or manifest_path.is_symlink():
+        raise OperationsError("An instance manifest already exists; refusing to overwrite an existing instance")
+    container_name = f"aether-{instance_id}"
+    probe = subprocess.run(
+        ["docker", "inspect", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if probe.returncode == 0:
+        raise OperationsError(f"Container {container_name} already exists; inspect it before restoring")
+    detail = (probe.stderr or probe.stdout or "").lower()
+    if "no such object" not in detail and "no such container" not in detail:
+        raise OperationsError("Could not confirm that the old container is absent; restore was not started")
+    confirm(f"RESTORE REMOVED INSTANCE {instance_id}", args.yes)
+    restore_snapshot(args.backup_id)
+    stack.render()
+    xray.render()
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT_DIR / "stack.py"), "up", instance_id],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    if result.returncode != 0:
+        raise OperationsError(
+            f"Instance files were restored from {args.backup_id}, but deployment failed: "
+            f"{(result.stderr or result.stdout)[:300]}. The restored manifest and data were retained."
+        )
+    status = subprocess.run(
+        ["docker", "inspect", "--format", "{{.State.Status}}", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if status.returncode != 0 or status.stdout.strip() != "running":
+        raise OperationsError(
+            f"Instance files were restored from {args.backup_id}, but the container is not confirmed running"
+        )
+    print(f"Restored instance: {instance_id}")
+    print(f"Original recovery backup retained: backups/{metadata['archive']}")
+    return 0
+
+
 def cmd_backup(args: argparse.Namespace) -> int:
     stack.render()
     service = args.service
@@ -2334,6 +2389,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("health", help="Read-only container, TCP listener, and SOCKS5 egress checks")
     p.add_argument("service", nargs="?", choices=service_names())
     p.set_defaults(func=cmd_health)
+
+    p = sub.add_parser("restore-removed-instance", help="Restore an instance from its removal recovery archive")
+    p.add_argument("backup_id")
+    p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
+    p.set_defaults(func=cmd_restore_removed_instance)
 
     p = sub.add_parser("remove-instance", help="Remove one Aether instance after a verified recovery snapshot")
     p.add_argument("service", choices=[name for name in service_names() if name.startswith("aether-")])
