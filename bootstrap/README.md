@@ -17,9 +17,14 @@ install packages, start services, or change host configuration.
 sudo bash bootstrap/install-prerequisites.sh --install
 ```
 
-The installer uses Docker's official stable APT repository and installs the Docker Engine,
-CLI, Buildx, and Compose plugin. It also installs Git, Python 3, Python venv, curl, jq, unzip,
-and CA certificates. It does not run application containers or deploy the stack.
+The installer first tries Docker's official stable APT repository. If downloading its GPG key fails,
+it falls back to Ubuntu-signed packages: docker.io, docker-compose-v2, and docker-buildx.
+It verifies that Compose is at least 2.24 and that Buildx is available. It also installs Git,
+Python 3, Python venv, curl, jq, unzip, and CA certificates. It does not run application
+containers or deploy the stack.
+
+This fallback changes the package source only. Registry access is a separate concern: a Docker Hub
+mirror does not proxy GHCR. Project images are pulled from GHCR and remain digest-pinned.
 
 ## Safety boundaries
 
