@@ -2840,5 +2840,62 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(list(real_dir.iterdir()), [])
 
 
+    def test_instance_removal_snapshot_preserves_manifest_runtime_and_private_env(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "demo"
+            env_dir = runtime / "env"
+            manifest = root / "aether" / "instances" / "demo.json"
+            data.mkdir(parents=True)
+            env_dir.mkdir(parents=True)
+            manifest.parent.mkdir(parents=True)
+            (data / "identity.dat").write_text("identity-state", encoding="utf-8")
+            (env_dir / "demo.env").write_text("AETHER_MASQUE_SNI=private.example\n", encoding="utf-8")
+            manifest.write_text(json.dumps({"id": "demo", "host_port": 19091}), encoding="utf-8")
+            backup_dir = root / "backups"
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(operations, "BACKUP_DIR", backup_dir):
+                metadata = operations.create_snapshot(
+                    "aether-demo",
+                    "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64,
+                    "instance-removal",
+                    include_manifest=True,
+                )
+                operations.load_backup(metadata["backup_id"])
+                operations.validate_snapshot_archive(
+                    backup_dir / metadata["archive"],
+                    "aether-demo",
+                    include_manifest=True,
+                )
+                operations._safe_remove(data)
+                operations._safe_remove(env_dir / "demo.env")
+                manifest.unlink()
+                operations.restore_snapshot(metadata["backup_id"])
+
+                self.assertEqual((data / "identity.dat").read_text(encoding="utf-8"), "identity-state")
+                self.assertEqual((env_dir / "demo.env").read_text(encoding="utf-8"), "AETHER_MASQUE_SNI=private.example\n")
+                self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["id"], "demo")
+                self.assertEqual((backup_dir / f"{metadata['backup_id']}.tar.gz").stat().st_mode & 0o777, 0o600)
+
+    def test_instance_removal_archive_requires_manifest(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            data = runtime / "aether" / "demo"
+            data.mkdir(parents=True)
+            archive_path = root / "missing-manifest.tar.gz"
+            with operations.tarfile.open(archive_path, "w:gz") as archive:
+                archive.add(data, arcname="runtime/aether/demo")
+            with patch.object(operations, "ROOT", root), patch.object(operations, "RUNTIME_DIR", runtime):
+                with self.assertRaisesRegex(operations.OperationsError, "missing the instance manifest"):
+                    operations.validate_snapshot_archive(
+                        archive_path,
+                        "aether-demo",
+                        include_manifest=True,
+                    )
+
 if __name__ == "__main__":
     unittest.main()
