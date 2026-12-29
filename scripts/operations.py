@@ -1615,11 +1615,12 @@ def _recover_removed_instance(service: str, backup_id: str) -> None:
 
 
 def cmd_remove_instance(args: argparse.Namespace) -> int:
+    """Remove one Aether instance only after publishing a verified recovery archive."""
     stack.render()
     service = args.service
-    instance_id = _service_id(service)
     if not service.startswith("aether-"):
         raise OperationsError("remove-instance accepts Aether services only")
+    instance_id = _service_id(service)
     if len(stack.load_instances()) <= 1:
         raise OperationsError("Cannot remove the final Aether instance; at least one manifest is currently required")
     manifest_path = ROOT / "aether" / "instances" / f"{instance_id}.json"
@@ -1634,24 +1635,36 @@ def cmd_remove_instance(args: argparse.Namespace) -> int:
     roots = [*service_roots(service), manifest_path]
     for path in roots:
         _assert_no_symlinks(path)
-    confirm(f"REMOVE INSTANCE {instance_id}", args.yes)
-    metadata = create_snapshot(service, image, "instance-removal", include_manifest=True)
-    backup_id = metadata["backup_id"]
-    load_backup(backup_id)
-    validate_snapshot_archive(BACKUP_DIR / metadata["archive"], service, include_manifest=True)
     container_name = stack.compose_document()["services"][service].get("container_name")
     if not isinstance(container_name, str) or not container_name:
         raise OperationsError("The instance has no fixed Compose container name")
+    confirm(f"REMOVE INSTANCE {instance_id}", args.yes)
+
+    backup_id: str | None = None
+    container_removed = False
     try:
+        # Quiesce the service before copying its state so the recovery archive is consistent.
         if was_running:
             _run_instance_docker_action("stop", container_name)
+
+        metadata = create_snapshot(service, image, "instance-removal", include_manifest=True)
+        backup_id = metadata["backup_id"]
+        load_backup(backup_id)
+        validate_snapshot_archive(
+            BACKUP_DIR / metadata["archive"],
+            service,
+            include_manifest=True,
+        )
+
         _run_instance_docker_action("rm", container_name)
+        container_removed = True
         for path in roots:
             _safe_remove(path)
         stack.render()
         xray.render()
         if manifest_path.exists() or any(path.exists() for path in service_roots(service)):
             raise OperationsError("Instance files remain after removal")
+
         print(f"Removed instance: {instance_id}")
         print("Generated Xray outbound removed from .generated/xray-outbounds.json")
         print(f"Recovery archive: backups/{metadata['archive']}")
@@ -1660,10 +1673,22 @@ def cmd_remove_instance(args: argparse.Namespace) -> int:
         return 0
     except Exception as removal_error:
         try:
-            _recover_removed_instance(service, backup_id)
+            if container_removed and backup_id:
+                _recover_removed_instance(service, backup_id)
+            elif was_running:
+                _run_instance_docker_action("start", container_name)
         except Exception as recovery_error:
-            raise OperationsError(f"Removal failed: {removal_error}. Recovery failed: {recovery_error}. Preserve backup {backup_id}.") from removal_error
-        raise OperationsError(f"Removal failed; {instance_id} was restored from backup {backup_id}: {removal_error}") from removal_error
+            retained = f" Preserve backup {backup_id}." if backup_id else ""
+            raise OperationsError(
+                f"Removal failed: {removal_error}. Service recovery also failed: {recovery_error}.{retained}"
+            ) from removal_error
+        if container_removed and backup_id:
+            raise OperationsError(
+                f"Removal failed; {instance_id} was restored from backup {backup_id}: {removal_error}"
+            ) from removal_error
+        raise OperationsError(
+            f"Removal stopped before deleting the container; original service state was recovered: {removal_error}"
+        ) from removal_error
 
 
 def cmd_restore_removed_instance(args: argparse.Namespace) -> int:
