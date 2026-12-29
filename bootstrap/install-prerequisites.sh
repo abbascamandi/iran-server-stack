@@ -18,7 +18,7 @@ Usage:
   sudo bash bootstrap/install-prerequisites.sh --install
 
 --check    Read-only check of OS and required tools. Does not install or change anything.
---install  Install base tools and Docker Engine from Docker's official stable APT repository.
+--install  Install base tools and Docker Engine; use Docker's official APT repository first, then Ubuntu packages if its key endpoint is blocked.
 
 The --install mode is intended for a fresh Ubuntu server without Docker already installed.
 It deliberately refuses to remove conflicting packages or modify an existing Docker host.
@@ -130,10 +130,13 @@ install_prerequisites() {
 
   log "Adding Docker's official stable APT repository."
   install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$DOCKER_KEYRING"
-  chmod a+r "$DOCKER_KEYRING"
+  local key_tmp
+  key_tmp="$(mktemp "${DOCKER_KEYRING}.XXXXXX")"
+  if curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$key_tmp"; then
+    install -m 0644 "$key_tmp" "$DOCKER_KEYRING"
+    rm -f "$key_tmp"
 
-  cat > "$DOCKER_SOURCE" <<SOURCES
+    cat > "$DOCKER_SOURCE" <<SOURCES
 Types: deb
 URIs: https://download.docker.com/linux/ubuntu
 Suites: ${OS_CODENAME}
@@ -142,12 +145,29 @@ Architectures: $(dpkg --print-architecture)
 Signed-By: ${DOCKER_KEYRING}
 SOURCES
 
-  apt-get update
-  log "Installing the current stable Docker Engine and Compose plugin."
-  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    apt-get update
+    log "Installing Docker Engine from Docker's official stable APT repository."
+    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  else
+    rm -f "$key_tmp"
+    log "Docker's official repository key could not be downloaded (network restriction or HTTP error)."
+    log "Falling back to Ubuntu-signed Docker packages from the configured Ubuntu APT mirrors."
+    apt-get update
+    apt-get install -y docker.io docker-compose-v2 docker-buildx
+  fi
 
   systemctl enable --now docker
   docker info >/dev/null || fail "Docker was installed, but the daemon is not responding. Check: systemctl status docker"
+
+  local compose_version compose_major compose_minor
+  compose_version="$(docker compose version 2>/dev/null || true)"
+  [[ "$compose_version" =~ ([0-9]+)\.([0-9]+) ]] || fail "Docker Compose plugin is missing or its version could not be read."
+  compose_major="${BASH_REMATCH[1]}"
+  compose_minor="${BASH_REMATCH[2]}"
+  if (( compose_major < 2 || (compose_major == 2 && compose_minor < 24) )); then
+    fail "Docker Compose >= 2.24 is required; detected: ${compose_version}"
+  fi
+  docker buildx version >/dev/null 2>&1 || fail "Docker Buildx is missing or unavailable."
 
   install -d -m 0755 "$REPORT_DIR"
   {
