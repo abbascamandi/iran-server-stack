@@ -18,7 +18,7 @@ Usage:
   sudo bash bootstrap/install-prerequisites.sh --install
 
 --check    Read-only check of OS and required tools. Does not install or change anything.
---install  Install base tools and Docker Engine from Docker's official stable APT repository.
+--install  Install base tools and Docker Engine; use Docker's official APT repository first, then Ubuntu packages if its key endpoint is blocked.
 
 The --install mode is intended for a fresh Ubuntu server without Docker already installed.
 It deliberately refuses to remove conflicting packages or modify an existing Docker host.
@@ -103,9 +103,43 @@ is_package_installed() {
   dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx 'installed'
 }
 
+configure_docker_hub_mirror() {
+  local config_file="/etc/docker/daemon.json"
+  local config_tmp
+  install -d -m 0755 /etc/docker
+
+  if [[ -e "$config_file" ]]; then
+    jq -e 'type == "object"' "$config_file" >/dev/null || fail "$config_file is not a valid JSON object; refusing to overwrite it."
+  else
+    printf '{}\n' > "$config_file"
+    chmod 0644 "$config_file"
+  fi
+
+  config_tmp="$(mktemp "${config_file}.XXXXXX")"
+  if ! jq '
+    (.["registry-mirrors"] // []) as $existing
+    | if ($existing | type) != "array" then
+        error("registry-mirrors must be a JSON array")
+      else
+        .["registry-mirrors"] = (
+          ["https://docker.1ms.run"]
+          + [$existing[] | select(. != "https://docker.1ms.run" and . != "https://docker.1ms.run/")]
+        )
+      end
+  ' "$config_file" > "$config_tmp"; then
+    rm -f "$config_tmp"
+    fail "Could not safely merge the default Docker Hub mirror into $config_file."
+  fi
+
+  chmod 0644 "$config_tmp"
+  mv -f "$config_tmp" "$config_file"
+  log "Configured https://docker.1ms.run as the first Docker Hub registry mirror."
+}
+
 install_prerequisites() {
   [[ "$(id -u)" -eq 0 ]] || fail "Run --install as root, for example: sudo bash ${SCRIPT_NAME} --install"
   load_os_release
+  local use_docker_hub_mirror=0
 
   if command -v docker >/dev/null 2>&1 || is_package_installed docker-ce || is_package_installed docker.io; then
     fail "A Docker installation already exists. No changes were made; use --check instead. This installer does not upgrade or replace an existing Docker host."
@@ -128,12 +162,19 @@ install_prerequisites() {
   apt-get update
   apt-get install -y ca-certificates curl git python3 python3-venv jq unzip
 
+  if [[ -e "$DOCKER_KEYRING" || -e "$DOCKER_SOURCE" ]]; then
+    fail "Docker APT repository configuration already exists at $DOCKER_KEYRING or $DOCKER_SOURCE. Review it manually; refusing to overwrite or remove existing configuration."
+  fi
+
   log "Adding Docker's official stable APT repository."
   install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$DOCKER_KEYRING"
-  chmod a+r "$DOCKER_KEYRING"
+  local key_tmp
+  key_tmp="$(mktemp "${DOCKER_KEYRING}.XXXXXX")"
+  if curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$key_tmp"; then
+    install -m 0644 "$key_tmp" "$DOCKER_KEYRING"
+    rm -f "$key_tmp"
 
-  cat > "$DOCKER_SOURCE" <<SOURCES
+    cat > "$DOCKER_SOURCE" <<SOURCES
 Types: deb
 URIs: https://download.docker.com/linux/ubuntu
 Suites: ${OS_CODENAME}
@@ -142,12 +183,45 @@ Architectures: $(dpkg --print-architecture)
 Signed-By: ${DOCKER_KEYRING}
 SOURCES
 
-  apt-get update
-  log "Installing the current stable Docker Engine and Compose plugin."
-  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    if apt-get update; then
+      log "Installing Docker Engine from Docker's official stable APT repository."
+      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    else
+      log "Docker's official APT repository could not be refreshed."
+      rm -f "$DOCKER_SOURCE" "$DOCKER_KEYRING"
+      log "Falling back to Ubuntu-signed Docker packages from the configured Ubuntu APT mirrors."
+      apt-get update
+      apt-get install -y docker.io docker-compose-v2 docker-buildx
+      use_docker_hub_mirror=1
+    fi
+  else
+    rm -f "$key_tmp"
+    log "Docker's official repository key could not be downloaded (network restriction or HTTP error)."
+    log "Falling back to Ubuntu-signed Docker packages from the configured Ubuntu APT mirrors."
+    apt-get update
+    apt-get install -y docker.io docker-compose-v2 docker-buildx
+    use_docker_hub_mirror=1
+  fi
+
+  if (( use_docker_hub_mirror )); then
+    configure_docker_hub_mirror
+  fi
 
   systemctl enable --now docker
+  if (( use_docker_hub_mirror )); then
+    systemctl restart docker
+  fi
   docker info >/dev/null || fail "Docker was installed, but the daemon is not responding. Check: systemctl status docker"
+
+  local compose_version compose_major compose_minor
+  compose_version="$(docker compose version 2>/dev/null || true)"
+  [[ "$compose_version" =~ ([0-9]+)\.([0-9]+) ]] || fail "Docker Compose plugin is missing or its version could not be read."
+  compose_major="${BASH_REMATCH[1]}"
+  compose_minor="${BASH_REMATCH[2]}"
+  if (( compose_major < 2 || (compose_major == 2 && compose_minor < 24) )); then
+    fail "Docker Compose >= 2.24 is required; detected: ${compose_version}"
+  fi
+  docker buildx version >/dev/null 2>&1 || fail "Docker Buildx is missing or unavailable."
 
   install -d -m 0755 "$REPORT_DIR"
   {
