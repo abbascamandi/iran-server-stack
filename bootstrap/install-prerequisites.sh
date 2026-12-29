@@ -128,6 +128,10 @@ install_prerequisites() {
   apt-get update
   apt-get install -y ca-certificates curl git python3 python3-venv jq unzip
 
+  if [[ -e "$DOCKER_KEYRING" || -e "$DOCKER_SOURCE" ]]; then
+    fail "Docker APT repository configuration already exists at $DOCKER_KEYRING or $DOCKER_SOURCE. Review it manually; refusing to overwrite or remove existing configuration."
+  fi
+
   log "Adding Docker's official stable APT repository."
   install -m 0755 -d /etc/apt/keyrings
   local key_tmp
