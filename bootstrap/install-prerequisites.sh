@@ -145,9 +145,16 @@ Architectures: $(dpkg --print-architecture)
 Signed-By: ${DOCKER_KEYRING}
 SOURCES
 
-    apt-get update
-    log "Installing Docker Engine from Docker's official stable APT repository."
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    if apt-get update; then
+      log "Installing Docker Engine from Docker's official stable APT repository."
+      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    else
+      log "Docker's official APT repository could not be refreshed."
+      rm -f "$DOCKER_SOURCE" "$DOCKER_KEYRING"
+      log "Falling back to Ubuntu-signed Docker packages from the configured Ubuntu APT mirrors."
+      apt-get update
+      apt-get install -y docker.io docker-compose-v2 docker-buildx
+    fi
   else
     rm -f "$key_tmp"
     log "Docker's official repository key could not be downloaded (network restriction or HTTP error)."
