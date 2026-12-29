@@ -23,8 +23,15 @@ It verifies that Compose is at least 2.24 and that Buildx is available. It also 
 Python 3, Python venv, curl, jq, unzip, and CA certificates. It does not run application
 containers or deploy the stack.
 
-This fallback changes the package source only. Registry access is a separate concern: a Docker Hub
-mirror does not proxy GHCR. Project images are pulled from GHCR and remain digest-pinned.
+When the Ubuntu-package fallback is selected, bootstrap also configures
+`https://docker.1ms.run` as the first Docker Hub registry mirror. This endpoint was verified
+with a successful Docker Hub image pull during clean-host testing. It is a third-party service,
+so its availability and trust are external dependencies. The setting is merged into
+`/etc/docker/daemon.json` without discarding other daemon settings or existing mirror entries.
+
+The mirror applies to Docker Hub (`docker.io`) only; it does not proxy GHCR. Project images are
+pulled from GHCR and remain digest-pinned. The mirror is not configured when Docker's official
+APT repository path succeeds.
 
 ## Safety boundaries
 
