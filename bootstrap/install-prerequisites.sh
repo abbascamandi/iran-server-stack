@@ -111,7 +111,7 @@ configure_docker_hub_mirror() {
   if [[ -e "$config_file" ]]; then
     jq -e 'type == "object"' "$config_file" >/dev/null || fail "$config_file is not a valid JSON object; refusing to overwrite it."
   else
-    printf '{}\\n' > "$config_file"
+    printf '{}\n' > "$config_file"
     chmod 0644 "$config_file"
   fi
 
