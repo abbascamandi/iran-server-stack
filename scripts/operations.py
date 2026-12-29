@@ -856,6 +856,20 @@ def validate_snapshot_archive(
                             f"Incomplete file in backup archive: {member.name}"
                         )
 
+                if include_manifest:
+                    manifest_name = (ROOT / "aether" / "instances" / f"{_service_id(service)}.json").relative_to(ROOT).as_posix()
+                    manifest_info = archive.getmember(manifest_name)
+                    manifest_stream = archive.extractfile(manifest_info)
+                    if manifest_stream is None:
+                        raise OperationsError("Could not read manifest from removal backup")
+                    with manifest_stream:
+                        try:
+                            manifest_data = json.load(manifest_stream)
+                        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                            raise OperationsError("Removal backup contains invalid manifest JSON") from exc
+                    if not isinstance(manifest_data, dict) or manifest_data.get("id") != _service_id(service):
+                        raise OperationsError("Removal backup manifest ID does not match its service")
+
     except OperationsError:
         raise
     except (tarfile.TarError, OSError, EOFError) as exc:
