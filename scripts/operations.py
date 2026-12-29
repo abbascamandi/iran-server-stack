@@ -1021,8 +1021,11 @@ def create_snapshot(service: str, image: str, reason: str, *, include_manifest: 
             raise OperationsError("Only Aether instances can include a manifest in a removal snapshot")
         roots = [*roots, ROOT / "aether" / "instances" / f"{_service_id(service)}.json"]
     required = set(required_mount_roots(service))
+    allow_empty_missing_runtime = include_manifest and service.startswith("aether-")
     for path in required:
         if not path.is_dir():
+            if allow_empty_missing_runtime and not path.exists() and not path.is_symlink():
+                continue
             raise OperationsError(f"Required runtime directory is missing: {path.relative_to(ROOT)}")
     for path in roots:
         _assert_no_symlinks(path)
@@ -1055,6 +1058,15 @@ def create_snapshot(service: str, image: str, reason: str, *, include_manifest: 
             for path in roots:
                 if path.exists():
                     archive.add(path, arcname=path.relative_to(ROOT).as_posix(), recursive=True)
+                elif allow_empty_missing_runtime and path in required:
+                    # A newly created but never-started Aether container may not
+                    # have caused Docker to create its bind-mounted data directory.
+                    # Store an explicit empty directory so the removal snapshot
+                    # remains structurally valid and can be restored safely.
+                    member = tarfile.TarInfo(path.relative_to(ROOT).as_posix() + "/")
+                    member.type = tarfile.DIRTYPE
+                    member.mode = 0o700
+                    archive.addfile(member)
         os.chmod(temporary_archive, 0o600)
         os.replace(temporary_archive, archive_path)
         os.chmod(archive_path, 0o600)
