@@ -617,6 +617,8 @@ def _assert_no_symlinks(path: Path) -> None:
 def _relative_roots(service: str, *, include_manifest: bool = False) -> list[str]:
     roots = [path.relative_to(ROOT).as_posix() for path in service_roots(service)]
     if include_manifest:
+        if not service.startswith("aether-"):
+            raise OperationsError("Only Aether instance backups may include a manifest")
         roots.append((ROOT / "aether" / "instances" / f"{_service_id(service)}.json").relative_to(ROOT).as_posix())
     return roots
 
@@ -1015,6 +1017,8 @@ def create_snapshot(service: str, image: str, reason: str, *, include_manifest: 
     validate_image_for_service(service, image)
     roots = service_roots(service)
     if include_manifest:
+        if not service.startswith("aether-"):
+            raise OperationsError("Only Aether instances can include a manifest in a removal snapshot")
         roots = [*roots, ROOT / "aether" / "instances" / f"{_service_id(service)}.json"]
     required = set(required_mount_roots(service))
     for path in required:
