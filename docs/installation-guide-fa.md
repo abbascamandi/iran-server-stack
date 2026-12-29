@@ -71,9 +71,9 @@ sudo python3 scripts/installer.py --with-prerequisites --modules h2 psiphon pane
 
 این مسیر جایگزین به‌صورت خودکار در همان bootstrap اجرا می‌شود؛ نیازی به نصب دستی Docker یا اجرای دوبارهٔ گزینهٔ `--with-prerequisites` نیست. نسخهٔ Compose باید حداقل 2.24 باشد و وجود Buildx نیز بررسی می‌شود.
 
-**مرز این fallback:** این مسیر فقط منبع نصب بسته‌های Docker روی میزبان را جایگزین می‌کند. مشکل دسترسی به Registry هنگام دریافت image موضوع جداگانه‌ای است. mirror مربوط به Docker Hub، GHCR را پوشش نمی‌دهد. imageهای این مخزن از GHCR دریافت می‌شوند و باید با digest قفل‌شده در `versions.lock.json` تطبیق داده شوند.
+در صورت فعال‌شدن این fallback، Bootstrap علاوه بر نصب بسته‌ها، آدرس `https://docker.1ms.run` را به‌صورت خودکار به‌عنوان اولین mirror مربوط به Docker Hub در `/etc/docker/daemon.json` ثبت می‌کند و Docker را با تنظیم جدید راه‌اندازی مجدد می‌کند. این همان endpoint است که در آزمون این پروژه، دریافت image از Docker Hub با آن موفق شد. تنظیمات دیگر daemon و mirrorهای موجود حفظ می‌شوند.
 
-اگر دریافت image از `docker.io` با 403 مواجه شد، ابتدا مشخص کن image واقعاً از Docker Hub است یا GHCR. فقط برای Docker Hub می‌توان یک registry mirror سازگار را جداگانه در تنظیمات Docker بررسی کرد. mirror شخص ثالث وابستگی بیرونی است؛ آدرس آن را کورکورانه به GHCR تعمیم نده و digest pinning را حذف نکن.
+**محدوده و ملاحظهٔ اعتماد:** این mirror فقط برای Docker Hub (`docker.io`) است و GHCR را پوشش نمی‌دهد. imageهای این مخزن از GHCR دریافت می‌شوند و همچنان باید با digest قفل‌شده در `versions.lock.json` تطبیق داده شوند. این سرویس شخص ثالث است؛ دسترس‌پذیری و اعتماد به آن وابستگی بیرونی محسوب می‌شود. این mirror فقط در مسیر جایگزین Ubuntu فعال می‌شود، نه وقتی مخزن رسمی Docker با موفقیت استفاده شده است.
 
 ### اگر Docker از قبل نصب است
 
