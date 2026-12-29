@@ -1206,11 +1206,12 @@ def _restore_snapshot_from_archive(
     include_manifest = metadata.get("reason") == "instance-removal"
     expected_roots = set(_relative_roots(service, include_manifest=include_manifest))
     # Validate and later extract through the same already-open file descriptor.
+    validation_options = {"include_manifest": True} if include_manifest else {}
     members = validate_snapshot_archive(
         None,
         service,
         archive_file=archive_file,
-        include_manifest=include_manifest,
+        **validation_options,
     )
 
     # Check capacity before deleting any current runtime data. The existing roots
