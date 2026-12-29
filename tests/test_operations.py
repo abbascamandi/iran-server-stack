@@ -2940,5 +2940,42 @@ class PanelHealthTests(unittest.TestCase):
             self.assertFalse(selected_env.exists())
             self.assertEqual((other_data / "identity.dat").read_text(encoding="utf-8"), "keep-me")
 
+    def test_instance_removal_snapshot_supports_missing_runtime_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            (runtime / "aether").mkdir(parents=True)
+            manifest = root / "aether" / "instances" / "demo.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"id": "demo"}), encoding="utf-8")
+            data = runtime / "aether" / "demo"
+            backups = root / "backups"
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(operations, "BACKUP_DIR", backups):
+                self.assertFalse(data.exists())
+                metadata = operations.create_snapshot(
+                    "aether-demo",
+                    "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64,
+                    "instance-removal",
+                    include_manifest=True,
+                )
+                operations.load_backup(metadata["backup_id"])
+                operations.validate_snapshot_archive(
+                    backups / metadata["archive"],
+                    "aether-demo",
+                    include_manifest=True,
+                )
+
+                operations.restore_snapshot(metadata["backup_id"])
+
+                self.assertTrue(data.is_dir())
+                self.assertEqual(list(data.iterdir()), [])
+                self.assertEqual(
+                    json.loads(manifest.read_text(encoding="utf-8"))["id"],
+                    "demo",
+                )
+
 if __name__ == "__main__":
     unittest.main()
