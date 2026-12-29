@@ -28,6 +28,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import stack
+import xray
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT_NAME = "iran-server-stack"
@@ -57,7 +58,7 @@ def service_names() -> list[str]:
 def _service_id(service: str) -> str:
     if service == "x-ui":
         return service
-    if service.startswith("aether-") and service in service_names():
+    if isinstance(service, str) and re.fullmatch(r"aether-[a-z0-9_-]+", service):
         return service.removeprefix("aether-")
     raise OperationsError(f"Unknown service: {service}")
 
@@ -613,8 +614,13 @@ def _assert_no_symlinks(path: Path) -> None:
                     raise OperationsError(f"Backup refused: symlink found at {entry}")
 
 
-def _relative_roots(service: str) -> list[str]:
-    return [path.relative_to(ROOT).as_posix() for path in service_roots(service)]
+def _relative_roots(service: str, *, include_manifest: bool = False) -> list[str]:
+    roots = [path.relative_to(ROOT).as_posix() for path in service_roots(service)]
+    if include_manifest:
+        if not service.startswith("aether-"):
+            raise OperationsError("Only Aether instance backups may include a manifest")
+        roots.append((ROOT / "aether" / "instances" / f"{_service_id(service)}.json").relative_to(ROOT).as_posix())
+    return roots
 
 
 def _open_regular_file(path: Path, *, description: str):
@@ -732,9 +738,10 @@ def validate_snapshot_archive(
     service: str,
     *,
     archive_file: Any | None = None,
+    include_manifest: bool = False,
 ) -> list[tarfile.TarInfo]:
     """Validate restorable archive structure and read every file payload."""
-    expected_roots = set(_relative_roots(service))
+    expected_roots = set(_relative_roots(service, include_manifest=include_manifest))
     required_roots = {
         path.relative_to(ROOT).as_posix()
         for path in required_mount_roots(service)
@@ -808,6 +815,11 @@ def validate_snapshot_archive(
                             f"Required directory missing or invalid in backup: {root}"
                         )
 
+                if include_manifest:
+                    manifest_root = (ROOT / "aether" / "instances" / f"{_service_id(service)}.json").relative_to(ROOT).as_posix()
+                    if member_types.get(manifest_root) != "file":
+                        raise OperationsError("Removal backup is missing the instance manifest")
+
                 for root in expected_roots - required_roots:
                     if root in member_types and member_types[root] != "file":
                         raise OperationsError(
@@ -846,6 +858,20 @@ def validate_snapshot_archive(
                             f"Incomplete file in backup archive: {member.name}"
                         )
 
+                if include_manifest:
+                    manifest_name = (ROOT / "aether" / "instances" / f"{_service_id(service)}.json").relative_to(ROOT).as_posix()
+                    manifest_info = archive.getmember(manifest_name)
+                    manifest_stream = archive.extractfile(manifest_info)
+                    if manifest_stream is None:
+                        raise OperationsError("Could not read manifest from removal backup")
+                    with manifest_stream:
+                        try:
+                            manifest_data = json.load(manifest_stream)
+                        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                            raise OperationsError("Removal backup contains invalid manifest JSON") from exc
+                    if not isinstance(manifest_data, dict) or manifest_data.get("id") != _service_id(service):
+                        raise OperationsError("Removal backup manifest ID does not match its service")
+
     except OperationsError:
         raise
     except (tarfile.TarError, OSError, EOFError) as exc:
@@ -872,6 +898,7 @@ def cmd_backup_verify(args: argparse.Namespace) -> int:
             validate_snapshot_archive(
                 BACKUP_DIR / metadata["archive"],
                 metadata["service"],
+                include_manifest=metadata.get("reason") == "instance-removal",
             )
             print(f"{backup_id}: checksum, archive structure and full payload verified")
         except (tarfile.TarError, OSError, EOFError, OperationsError) as exc:
@@ -897,7 +924,7 @@ def cmd_backup_prune(args: argparse.Namespace) -> int:
             unsafe_backup_ids.append(backup_id)
             continue
         try:
-            validate_snapshot_archive(archive_path, service)
+            validate_snapshot_archive(archive_path, service, include_manifest=metadata.get("reason") == "instance-removal")
         except (OperationsError, OSError, tarfile.TarError, EOFError) as exc:
             print(f"Protecting invalid manual backup {backup_id}; it does not count toward retention: {exc}")
             continue
@@ -986,9 +1013,13 @@ def validate_image_for_service(service: str, image: str) -> None:
         raise OperationsError(f"Image reference is not an approved digest-pinned {service} image")
 
 
-def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
+def create_snapshot(service: str, image: str, reason: str, *, include_manifest: bool = False) -> dict[str, Any]:
     validate_image_for_service(service, image)
     roots = service_roots(service)
+    if include_manifest:
+        if not service.startswith("aether-"):
+            raise OperationsError("Only Aether instances can include a manifest in a removal snapshot")
+        roots = [*roots, ROOT / "aether" / "instances" / f"{_service_id(service)}.json"]
     required = set(required_mount_roots(service))
     for path in required:
         if not path.is_dir():
@@ -1039,7 +1070,7 @@ def create_snapshot(service: str, image: str, reason: str) -> dict[str, Any]:
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "reason": reason,
         "image": image,
-        "roots": _relative_roots(service),
+        "roots": _relative_roots(service, include_manifest=include_manifest),
         "archive": archive_path.name,
         "archive_sha256": sha256_file(archive_path),
         "restorable": True,
@@ -1125,7 +1156,8 @@ def load_backup(backup_id: str) -> tuple[dict[str, Any], Path, Path]:
         raise OperationsError("Backup metadata ID does not match its filename")
     service = metadata.get("service")
     _service_id(service if isinstance(service, str) else "")
-    if metadata.get("roots") != _relative_roots(service):
+    include_manifest = metadata.get("reason") == "instance-removal"
+    if metadata.get("roots") != _relative_roots(service, include_manifest=include_manifest):
         raise OperationsError("Backup paths do not match the expected service runtime paths")
     if metadata.get("archive") != archive_path.name or not archive_path.is_file():
         raise OperationsError("Backup archive is missing or has an unexpected name")
@@ -1171,12 +1203,15 @@ def _restore_snapshot_from_archive(
     archive_file: Any,
 ) -> dict[str, Any]:
     service = metadata["service"]
-    expected_roots = set(_relative_roots(service))
+    include_manifest = metadata.get("reason") == "instance-removal"
+    expected_roots = set(_relative_roots(service, include_manifest=include_manifest))
     # Validate and later extract through the same already-open file descriptor.
+    validation_options = {"include_manifest": True} if include_manifest else {}
     members = validate_snapshot_archive(
         None,
         service,
         archive_file=archive_file,
+        **validation_options,
     )
 
     # Check capacity before deleting any current runtime data. The existing roots
@@ -1566,6 +1601,154 @@ def _auto_rollback(service: str, backup_id: str, previous_image: str, env_file: 
             )
         raise OperationsError(f"Automatic rollback failed: {rollback_error}; safety backup={safety['backup_id']}") from rollback_error
     return safety["backup_id"]
+
+
+def _run_instance_docker_action(action: str, container_name: str) -> None:
+    result = subprocess.run(["docker", "container", action, container_name], capture_output=True, text=True, check=False, timeout=60)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise OperationsError(f"Docker could not {action} {container_name}: {detail[:240]}")
+
+
+def _recover_removed_instance(service: str, backup_id: str) -> None:
+    restore_snapshot(backup_id)
+    stack.render()
+    xray.render()
+    result = subprocess.run([sys.executable, str(SCRIPT_DIR / "stack.py"), "up", _service_id(service)], cwd=ROOT, capture_output=True, text=True, check=False, timeout=180)
+    if result.returncode != 0:
+        raise OperationsError(f"Snapshot restored but instance restart failed: {(result.stderr or result.stdout)[:300]}")
+
+
+def cmd_remove_instance(args: argparse.Namespace) -> int:
+    """Remove one Aether instance only after publishing a verified recovery archive."""
+    stack.render()
+    service = args.service
+    if not service.startswith("aether-"):
+        raise OperationsError("remove-instance accepts Aether services only")
+    instance_id = _service_id(service)
+    if len(stack.load_instances()) <= 1:
+        raise OperationsError("Cannot remove the final Aether instance; at least one manifest is currently required")
+    manifest_path = ROOT / "aether" / "instances" / f"{instance_id}.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        raise OperationsError("A regular instance manifest is required")
+    container = inspect_container(service)
+    image = (container.get("Config") or {}).get("Image")
+    if not isinstance(image, str):
+        raise OperationsError("Container image metadata is missing")
+    validate_image_for_service(service, image)
+    was_running = _container_running(container)
+    roots = [*service_roots(service), manifest_path]
+    for path in roots:
+        _assert_no_symlinks(path)
+    container_name = stack.compose_document()["services"][service].get("container_name")
+    if not isinstance(container_name, str) or not container_name:
+        raise OperationsError("The instance has no fixed Compose container name")
+    confirm(f"REMOVE INSTANCE {instance_id}", args.yes)
+
+    backup_id: str | None = None
+    container_removed = False
+    try:
+        # Quiesce the service before copying its state so the recovery archive is consistent.
+        if was_running:
+            _run_instance_docker_action("stop", container_name)
+
+        metadata = create_snapshot(service, image, "instance-removal", include_manifest=True)
+        backup_id = metadata["backup_id"]
+        load_backup(backup_id)
+        validate_snapshot_archive(
+            BACKUP_DIR / metadata["archive"],
+            service,
+            include_manifest=True,
+        )
+
+        _run_instance_docker_action("rm", container_name)
+        container_removed = True
+        for path in roots:
+            _safe_remove(path)
+        stack.render()
+        xray.render()
+        if manifest_path.exists() or any(path.exists() for path in service_roots(service)):
+            raise OperationsError("Instance files remain after removal")
+
+        print(f"Removed instance: {instance_id}")
+        print("Generated Xray outbound removed from .generated/xray-outbounds.json")
+        print(f"Recovery archive: backups/{metadata['archive']}")
+        print(f"Backup ID: {backup_id}")
+        print("Any outbound/routing copied manually into the live 3x-ui database must be removed there separately.")
+        return 0
+    except Exception as removal_error:
+        try:
+            if container_removed and backup_id:
+                _recover_removed_instance(service, backup_id)
+            elif was_running:
+                _run_instance_docker_action("start", container_name)
+        except Exception as recovery_error:
+            retained = f" Preserve backup {backup_id}." if backup_id else ""
+            raise OperationsError(
+                f"Removal failed: {removal_error}. Service recovery also failed: {recovery_error}.{retained}"
+            ) from removal_error
+        if container_removed and backup_id:
+            raise OperationsError(
+                f"Removal failed; {instance_id} was restored from backup {backup_id}: {removal_error}"
+            ) from removal_error
+        raise OperationsError(
+            f"Removal stopped before deleting the container; original service state was recovered: {removal_error}"
+        ) from removal_error
+
+
+def cmd_restore_removed_instance(args: argparse.Namespace) -> int:
+    metadata, _, _ = load_backup(args.backup_id)
+    if metadata.get("reason") != "instance-removal":
+        raise OperationsError("restore-removed-instance accepts only instance-removal backups")
+    service = metadata["service"]
+    instance_id = _service_id(service)
+    manifest_path = ROOT / "aether" / "instances" / f"{instance_id}.json"
+    if manifest_path.exists() or manifest_path.is_symlink():
+        raise OperationsError("An instance manifest already exists; refusing to overwrite an existing instance")
+    container_name = f"aether-{instance_id}"
+    probe = subprocess.run(
+        ["docker", "inspect", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if probe.returncode == 0:
+        raise OperationsError(f"Container {container_name} already exists; inspect it before restoring")
+    detail = (probe.stderr or probe.stdout or "").lower()
+    if "no such object" not in detail and "no such container" not in detail:
+        raise OperationsError("Could not confirm that the old container is absent; restore was not started")
+    confirm(f"RESTORE REMOVED INSTANCE {instance_id}", args.yes)
+    restore_snapshot(args.backup_id)
+    stack.render()
+    xray.render()
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT_DIR / "stack.py"), "up", instance_id],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    if result.returncode != 0:
+        raise OperationsError(
+            f"Instance files were restored from {args.backup_id}, but deployment failed: "
+            f"{(result.stderr or result.stdout)[:300]}. The restored manifest and data were retained."
+        )
+    status = subprocess.run(
+        ["docker", "inspect", "--format", "{{.State.Status}}", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if status.returncode != 0 or status.stdout.strip() != "running":
+        raise OperationsError(
+            f"Instance files were restored from {args.backup_id}, but the container is not confirmed running"
+        )
+    print(f"Restored instance: {instance_id}")
+    print(f"Original recovery backup retained: backups/{metadata['archive']}")
+    return 0
 
 
 def cmd_backup(args: argparse.Namespace) -> int:
@@ -2250,6 +2433,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("health", help="Read-only container, TCP listener, and SOCKS5 egress checks")
     p.add_argument("service", nargs="?", choices=service_names())
     p.set_defaults(func=cmd_health)
+
+    p = sub.add_parser("restore-removed-instance", help="Restore an instance from its removal recovery archive")
+    p.add_argument("backup_id")
+    p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
+    p.set_defaults(func=cmd_restore_removed_instance)
+
+    p = sub.add_parser("remove-instance", help="Remove one Aether instance after a verified recovery snapshot")
+    p.add_argument("service", choices=[name for name in service_names() if name.startswith("aether-")])
+    p.add_argument("--yes", action="store_true", help="Skip the exact-text confirmation prompt")
+    p.set_defaults(func=cmd_remove_instance)
 
     p = sub.add_parser("backup", help="Stop one service briefly and create a private runtime snapshot")
     p.add_argument("service", choices=service_names())
