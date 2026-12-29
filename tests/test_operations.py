@@ -2897,5 +2897,48 @@ class PanelHealthTests(unittest.TestCase):
                         include_manifest=True,
                     )
 
+    def test_remove_instance_snapshots_then_removes_only_selected_instance(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            selected_data = runtime / "aether" / "demo"
+            selected_env = runtime / "env" / "demo.env"
+            other_data = runtime / "aether" / "keep"
+            manifest = root / "aether" / "instances" / "demo.json"
+            selected_data.mkdir(parents=True)
+            selected_env.parent.mkdir(parents=True)
+            other_data.mkdir(parents=True)
+            manifest.parent.mkdir(parents=True)
+            (selected_data / "identity.dat").write_text("remove-me", encoding="utf-8")
+            selected_env.write_text("PRIVATE=1\n", encoding="utf-8")
+            (other_data / "identity.dat").write_text("keep-me", encoding="utf-8")
+            manifest.write_text(json.dumps({"id": "demo"}), encoding="utf-8")
+            events = []
+            metadata = {"backup_id": "20261229T120000Z-aether-demo-1234abcd", "archive": "archive.tar.gz"}
+
+            with patch.object(operations, "ROOT", root), \
+                 patch.object(operations, "RUNTIME_DIR", runtime), \
+                 patch.object(operations, "BACKUP_DIR", root / "backups"), \
+                 patch.object(operations.stack, "render"), \
+                 patch.object(operations.stack, "load_instances", return_value=[{"id": "demo"}, {"id": "keep"}]), \
+                 patch.object(operations.stack, "compose_document", return_value={"services": {"aether-demo": {"container_name": "aether-demo"}}}), \
+                 patch.object(operations, "inspect_container", return_value={"Config": {"Image": "ghcr.io/cluvexstudio/aether@sha256:" + "a" * 64}, "State": {"Running": True}}), \
+                 patch.object(operations, "_container_running", return_value=True), \
+                 patch.object(operations, "validate_image_for_service"), \
+                 patch.object(operations, "confirm"), \
+                 patch.object(operations, "create_snapshot", side_effect=lambda *a, **k: (events.append("snapshot") or metadata)), \
+                 patch.object(operations, "load_backup"), \
+                 patch.object(operations, "validate_snapshot_archive"), \
+                 patch.object(operations, "_run_instance_docker_action", side_effect=lambda action, _name: events.append(action)), \
+                 patch.object(operations.xray, "render"):
+                result = operations.cmd_remove_instance(SimpleNamespace(service="aether-demo", yes=True))
+
+            self.assertEqual(result, 0)
+            self.assertEqual(events, ["stop", "snapshot", "rm"])
+            self.assertFalse(manifest.exists())
+            self.assertFalse(selected_data.exists())
+            self.assertFalse(selected_env.exists())
+            self.assertEqual((other_data / "identity.dat").read_text(encoding="utf-8"), "keep-me")
+
 if __name__ == "__main__":
     unittest.main()
