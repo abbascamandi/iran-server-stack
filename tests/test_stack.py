@@ -191,13 +191,13 @@ class StackTests(unittest.TestCase):
             root = Path(temp_dir)
             cron_file = root / "runtime" / "3xui-crontabs" / "root"
             cron_file.parent.mkdir(parents=True)
-            cron_file.write_text("existing-custom-job\\n", encoding="utf-8")
+            cron_file.write_text("existing-custom-job\n", encoding="utf-8")
             with patch.object(stack, "ROOT", root), patch.object(
                 stack, "_read_existing_panel_crontab"
             ) as migrate:
                 stack._prepare_runtime_for_services(["x-ui"])
             migrate.assert_not_called()
-            self.assertEqual(cron_file.read_text(encoding="utf-8"), "existing-custom-job\\n")
+            self.assertEqual(cron_file.read_text(encoding="utf-8"), "existing-custom-job\n")
 
     def test_panel_runtime_imports_existing_owned_container_crontab_before_mount(self):
         import json
@@ -226,13 +226,13 @@ class StackTests(unittest.TestCase):
                 if command[:2] == ["docker", "inspect"]:
                     return SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
                 if command[:2] == ["docker", "cp"]:
-                    Path(command[-1]).write_text("19 * * * * /root/cert/ip/renew-v1\\n", encoding="utf-8")
+                    Path(command[-1]).write_text("19 * * * * /root/cert/ip/renew-v1\n", encoding="utf-8")
                     return SimpleNamespace(returncode=0, stdout="", stderr="")
                 raise AssertionError("Unexpected Docker command")
             with patch.object(stack.subprocess, "run", side_effect=fake_docker):
                 stack._prepare_runtime_for_services(["x-ui"], root=root)
             imported = runtime / "3xui-crontabs" / "root"
-            self.assertEqual(imported.read_text(encoding="utf-8"), "19 * * * * /root/cert/ip/renew-v1\\n")
+            self.assertEqual(imported.read_text(encoding="utf-8"), "19 * * * * /root/cert/ip/renew-v1\n")
             self.assertEqual(imported.stat().st_mode & 0o777, 0o600)
 
     def test_up_can_start_panel_without_starting_aether(self):
