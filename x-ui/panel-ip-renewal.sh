@@ -12,7 +12,7 @@ if [ ! -f "$config" ] || [ ! -x "$renew" ]; then
     exit 0
 fi
 
-temporary="$(mktemp "\${config}.tmp.XXXXXX")"
+temporary="$(mktemp "$config.tmp.XXXXXX")"
 cleanup() {
     rm -f "$temporary"
 }
