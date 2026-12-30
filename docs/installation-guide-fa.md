@@ -351,11 +351,22 @@ UFW در مسیر نصب پیش‌نیازها نصب می‌شود، اما خ�
 
 این مخزن برای به‌روزرسانی از imageهای digest-pinned و فرمان‌های اختصاصی خودش استفاده می‌کند. **برای سرویس‌های این پروژه از `docker compose pull`، تغییر دستی image در Compose، اجرای `x-ui update` یا نصب مجدد با اسکریپت upstream استفاده نکن.** این روش‌ها مسیر backup، بررسی سلامت، rollback و مدیریت lock مخزن را دور می‌زنند. به‌روزرسانی خودکار زمان‌بندی‌شده‌ای وجود ندارد؛ هر مرحله را آگاهانه اجرا کن.
 
-**چرا از منوی Update خود 3x-ui استفاده نمی‌کنیم؟** فرمان `docker exec -it x-ui-panel x-ui` برای مدیریت پنل، تنظیمات و گواهی کاربرد دارد؛ اما گزینهٔ Update در Docker روش مناسب این پروژه نیست. مسیر Docker upstream بر دریافت image جدید و Recreate متکی است، نه self-update داخل کانتینر. اجرای `x-ui update` داخل کانتینر می‌تواند لایهٔ موقت کانتینر را تغییر دهد و با نبود systemd/OpenRC کامل شود یا شکست بخورد؛ همچنین digest lock و snapshot/rollback مخزن را دور می‌زند.
+**چرا از منوی Update خود 3x-ui استفاده نمی‌کنیم؟** فرمان `docker exec -it x-ui-panel x-ui` برای مدیریت پنل، تنظیمات و گواهی کاربرد دارد؛ اما گزینهٔ Update در Docker روش مناسب این پروژه نیست. README رسمی 3x-ui بخش Docker را جدا از روش نصب/مدیریت پنل مستند می‌کند ([Docker و نصب 3x-ui](https://github.com/MHSanaei/3x-ui/tree/v3.13.0)). حتی اگر updater داخلی در یک کانتینر بتواند باینری را جایگزین کند، digest تصویر Docker و `versions.lock.json` را به‌روزرسانی نمی‌کند و تغییرش با Recreate بعدی از بین می‌رود. اجرای `x-ui update` داخل کانتینر می‌تواند لایهٔ موقت کانتینر را تغییر دهد و با نبود systemd/OpenRC کامل شود یا شکست بخورد؛ همچنین digest lock و snapshot/rollback مخزن را دور می‌زند.
 
-**چرا از `./aether.sh update` استفاده نمی‌کنیم؟** اسکریپت فعلی `aether.sh` در مخزن upstream برای Termux/Android طراحی شده و باینری را در `$PREFIX/bin` نصب می‌کند؛ این دستور image مربوط به Aether در Docker را به‌روزرسانی نمی‌کند. در این پروژه هر دو سرویس با imageهای digest-pinned اجرا می‌شوند و باید از مسیر update مخزن ارتقا یابند.
+**چرا از `./aether.sh update` استفاده نمی‌کنیم؟** README رسمی Aether، اسکریپت `aether.sh` را در بخش Termux و image را جداگانه در بخش Docker معرفی می‌کند ([راهنمای رسمی Aether](https://github.com/CluvexStudio/Aether)). خود اسکریپت نیز مسیر Termux را بررسی و باینری را در `$PREFIX/bin` نصب می‌کند؛ این دستور image مربوط به Aether در Docker را به‌روزرسانی نمی‌کند. در این پروژه هر دو سرویس با imageهای digest-pinned اجرا می‌شوند و باید از مسیر update مخزن ارتقا یابند.
 
 در نتیجه، مسیر کوتاه و امن این پروژه همان دو فرمان اختصاصی زیر است: `operations.py update-aether` برای یک instance و `operations.py update-x-ui` برای پنل؛ این فرمان‌ها از مسیر candidate، snapshot، health check و rollback استفاده می‌کنند.
+
+**مهاجرت یک‌بارهٔ پنل موجود به Cron پایدار:** این نسخه برای 3x-ui دو bind mount جدید و EntryPoint سازگار با Alpine/Docker اضافه می‌کند. پس از دریافت تغییرات مخزن، پیش از اجرای `operations.py health` یا هر Update، فقط سرویس پنل را با تنظیمات جدید بازسازی کن. این کار پنل را برای مدت کوتاهی قطع می‌کند، اما Aetherها را متوقف نمی‌کند:
+
+```bash
+python3 scripts/stack.py render
+sudo python3 scripts/stack.py up panel
+sudo python3 scripts/operations.py health x-ui
+docker exec x-ui-panel crontab -l
+```
+
+پس از این مهاجرت باید در Crontab هم Job عمومی acme.sh (اگر قبلاً نصب شده) و هم Job `panel-ip-renewal.sh` را ببینی. مسیر `runtime/3xui-crontabs` را حذف نکن. اگر health سالم نیست، قبل از Update یا تغییر دیگر، log و Mountهای کانتینر را بررسی کن.
 
 ### ۱۱.۱. آماده‌سازی و دریافت تغییرات مخزن
 
