@@ -24,7 +24,7 @@ import panel_settings  # noqa: E402
 import operations  # noqa: E402
 
 CONTAINER_NAME = f"xui-integration-{__import__('os').getpid()}"
-PANEL_CONTAINER_PORT = 2053
+PANEL_CONTAINER_PORT = 20530
 SUB_CONTAINER_PORT = 18443
 STARTUP_TIMEOUT = 120
 
@@ -115,7 +115,7 @@ def main() -> int:
             "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
             "--volume", f"{runtime_root / 'certs'}:/root/cert",
             "--env", f"XUI_INIT_WEB_BASE_PATH={base_path}",
-            "--env", "XUI_PORT=2053",
+            "--env", f"XUI_PORT={PANEL_CONTAINER_PORT}",
             "--env", "TZ=UTC",
             "--env", "XUI_ENABLE_FAIL2BAN=false",
             image,

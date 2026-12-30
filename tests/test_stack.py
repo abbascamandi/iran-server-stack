@@ -115,6 +115,7 @@ class StackTests(unittest.TestCase):
         panel = stack.compose_document()["services"]["x-ui"]
         self.assertEqual(panel["profiles"], ["panel"])
         self.assertEqual(panel["network_mode"], "host")
+        self.assertEqual(panel["environment"]["XUI_PORT"], "${XUI_PORT:-20530}")
         self.assertIn("./runtime/3xui:/etc/x-ui", panel["volumes"])
         self.assertIn("./runtime/acme:/root/.acme.sh", panel["volumes"])
         self.assertIn("./runtime/certs:/root/cert", panel["volumes"])
