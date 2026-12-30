@@ -20,21 +20,20 @@ fi
 # Route the upstream IP-renewal schedule through our Docker-safe wrapper so
 # the original renew-v1 is never invoked without the validated reload setting.
 if [ -f "$menu_script" ]; then
-    # Fix the initial issuance/reload command, not only scheduled renewals.
-    if grep -Fq 'local reloadCmd="systemctl restart x-ui 2>/dev/null || rc-service x-ui restart 2>/dev/null"' "$menu_script"; then
-        sed -i 's@local reloadCmd="systemctl restart x-ui 2>/dev/null || rc-service x-ui restart 2>/dev/null"@local reloadCmd="kill -HUP 1; sleep 1; kill -USR1 1" # iran-server-stack Docker reload command@' "$menu_script"
-    elif ! grep -Fq '# iran-server-stack Docker reload command' "$menu_script"; then
-        echo "ERROR: pinned 3x-ui IP certificate reload command was not found; refusing unsafe Docker certificate setup" >&2
-        exit 1
-    fi
+    # IP-certificate management was introduced after the older baseline image
+    # used by the upgrade/rollback test. Patch only versions that ship it.
+    if grep -Fq 'ip_ssl_schedule' "$menu_script" && grep -Fq 'renew-v1' "$menu_script"; then
+        # Fix the initial issuance/reload command, not only scheduled renewals.
+        if grep -Fq 'local reloadCmd="systemctl restart x-ui 2>/dev/null || rc-service x-ui restart 2>/dev/null"' "$menu_script"; then
+            sed -i 's@local reloadCmd="systemctl restart x-ui 2>/dev/null || rc-service x-ui restart 2>/dev/null"@local reloadCmd="kill -HUP 1; sleep 1; kill -USR1 1" # iran-server-stack Docker reload command@' "$menu_script"
+        elif ! grep -Fq '# iran-server-stack Docker reload command' "$menu_script"; then
+            echo "ERROR: 3x-ui IP certificate reload command was not found; refusing unsafe Docker certificate setup" >&2
+            exit 1
+        fi
 
-    if ! grep -Fq '# iran-server-stack Docker renewal wrapper' "$menu_script"; then
-        if grep -Fq 'ip_ssl_schedule' "$menu_script" && grep -Fq 'renew-v1' "$menu_script"; then
+        if ! grep -Fq '# iran-server-stack Docker renewal wrapper' "$menu_script"; then
             sed -i '/^[[:space:]]*command=.*renew-v1.*$/c\
     command="/bin/sh /usr/local/sbin/panel-ip-renewal.sh" # iran-server-stack Docker renewal wrapper' "$menu_script"
-        else
-            echo "ERROR: pinned 3x-ui IP renewal scheduler was not found; refusing unsafe Docker renewal setup" >&2
-            exit 1
         fi
     fi
 
