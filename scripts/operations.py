@@ -31,8 +31,6 @@ import stack
 import xray
 
 ROOT = Path(__file__).resolve().parents[1]
-PANEL_ENTRYPOINT_WRAPPER = ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"
-PANEL_IP_RENEWAL_WRAPPER = ROOT / "x-ui" / "panel-ip-renewal.sh"
 PROJECT_NAME = "iran-server-stack"
 RUNTIME_DIR = ROOT / "runtime"
 BACKUP_DIR = ROOT / "backups"
@@ -210,8 +208,8 @@ def validate_container_scope(service: str, container: dict[str, Any], *, require
     }
     if service == "x-ui":
         expected_mounts.update({
-            (os.path.realpath(PANEL_ENTRYPOINT_WRAPPER), "/usr/local/bin/iran-stack-entrypoint.sh"),
-            (os.path.realpath(PANEL_IP_RENEWAL_WRAPPER), "/usr/local/sbin/panel-ip-renewal.sh"),
+            (os.path.realpath(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"), "/usr/local/bin/iran-stack-entrypoint.sh"),
+            (os.path.realpath(ROOT / "x-ui" / "panel-ip-renewal.sh"), "/usr/local/sbin/panel-ip-renewal.sh"),
         })
     if not expected_mounts.issubset(actual_mounts):
         raise OperationsError(
