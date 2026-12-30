@@ -115,7 +115,7 @@ def main() -> int:
             raise RuntimeError("Installer did not persist the expected subPort value")
 
         base_path = secrets.token_urlsafe(36)
-        run([
+        container_command = [
             "docker", "run", "--detach",
             "--name", CONTAINER_NAME,
             "--label", "com.docker.compose.project=iran-server-stack",
@@ -133,8 +133,8 @@ def main() -> int:
             "--env", "TZ=UTC",
             "--env", "XUI_ENABLE_FAIL2BAN=false",
             image, "/usr/local/bin/iran-stack-entrypoint.sh",
-        ])
-        container_command = None
+        ]
+        run(container_command)
 
         try:
             panel_host_port = PANEL_CONTAINER_PORT
@@ -177,7 +177,7 @@ def main() -> int:
                 raise RuntimeError("Persistent root crontab omitted the IP certificate renewal job")
             menu_script = run([
                 "docker", "exec", CONTAINER_NAME, "grep", "-F",
-                '[[ "${running_in_docker}" == "true" ]] && return 0',
+                '[[ "$running_in_docker" == "true" ]] && return 0',
                 "/usr/bin/x-ui",
             ], check=False)
             if not menu_script:
@@ -212,9 +212,34 @@ def main() -> int:
             if health_status != "HEALTHY":
                 raise RuntimeError(f"operations.py panel health check returned {health_status}: {health_detail}")
 
+            # Recreate the container while keeping only the mounted runtime roots.
+            run(["docker", "stop", "--time", "10", CONTAINER_NAME])
+            run(["docker", "rm", CONTAINER_NAME])
+            run(container_command)
+            recreate_deadline = time.monotonic() + STARTUP_TIMEOUT
+            if not wait_for_tcp(SUB_CONTAINER_PORT, recreate_deadline):
+                raise RuntimeError("Subscription listener did not return after container recreation")
+            if not wait_for_tcp(PANEL_CONTAINER_PORT, recreate_deadline):
+                raise RuntimeError("Panel listener did not return after container recreation")
+            if not check_panel_http(PANEL_CONTAINER_PORT, base_path, recreate_deadline):
+                raise RuntimeError("Private panel HTTP endpoint failed after container recreation")
+            recreated_cron = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
+            if "/bin/sh /usr/local/sbin/panel-ip-renewal.sh" not in recreated_cron:
+                raise RuntimeError("IP renewal job did not survive container recreation")
+            recreated_processes = run(["docker", "exec", CONTAINER_NAME, "ps"])
+            if "crond" not in recreated_processes:
+                raise RuntimeError("crond did not start automatically after container recreation")
+            persisted_reload = run([
+                "docker", "exec", CONTAINER_NAME, "grep", "^managed_reload=",
+                "/root/cert/ip/.xui-ip-ssl/current/config",
+            ])
+            if persisted_reload != expected_reload:
+                raise RuntimeError("IP certificate reload configuration did not survive container recreation")
+
             print("PASS: pinned 3x-ui image started with the installer-prepared database.")
             print("PASS: subPort remained 18443 after application startup/migration.")
             print("PASS: operations.py verified container scope, both TCP listeners, read-only subPort, and private panel HTTP route.")
+            print("PASS: crond, persistent IP renewal job, certificate config, and HTTPS panel survived a real container recreation.")
             return 0
         finally:
             subprocess.run(
