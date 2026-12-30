@@ -395,9 +395,9 @@ class ReleaseTests(unittest.TestCase):
                          "image": repository + "@sha256:" + "a" * 64},
             }}
             candidate = {"components": {"x-ui": {
-                "repository": repository, "version": "v3.13.0", "digest": digest,
+                "repository": repository, "version": "v3.13.5", "digest": digest,
                 "image": repository + "@" + digest,
-                "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.0",
+                "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.5",
             }}}
             lock_path.write_text(json.dumps(lock), encoding="utf-8")
             candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
@@ -411,7 +411,7 @@ class ReleaseTests(unittest.TestCase):
                 releases.promote_candidate("x-ui")
             verify.assert_called_once_with(repository + "@" + digest)
             result = json.loads(lock_path.read_text(encoding="utf-8"))
-            self.assertEqual(result["components"]["x-ui"]["version"], "v3.13.0")
+            self.assertEqual(result["components"]["x-ui"]["version"], "v3.13.5")
             self.assertEqual(result["components"]["aether"], old_aether)
 
     def test_xui_deployment_verifier_requires_host_network_and_all_runtime_mounts(self):
