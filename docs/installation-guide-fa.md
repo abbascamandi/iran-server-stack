@@ -141,12 +141,13 @@ docker exec x-ui-panel crontab -l
 docker exec x-ui-panel sh -c 'ps | grep "[c]rond"'
 ```
 
-پس از Recreate پنل، این دو بررسی را تکرار کن. برای Recreate فقط از ابزار همین checkout استفاده کن تا مسیر Project Directory و Volumeها صحیح بمانند:
+برای نصب موجود، از مسیر کنترل‌شده استفاده کن تا Crontab قبلی قبل از Recreate وارد Volume شود، snapshot نگه داشته شود و health check اجرا شود:
 
 ```bash
-sudo python3 scripts/stack.py render
-sudo python3 scripts/stack.py up panel
+sudo python3 scripts/operations.py update-x-ui
 ```
+
+این فرمان حتی اگر Image از قبل v3.13.5 باشد، در صورت قدیمی‌بودن Mountهای پنل، چیدمان runtime جدید را با snapshot و بررسی سلامت اعمال می‌کند. پس از آن وجود هر دو Job و اجرای `crond` را دوباره بررسی کن.
 
 این کار پنل را برای مدت کوتاهی قطع می‌کند و باید فقط روی میزبان آزمایشی و در پنجرهٔ نگهداری انجام شود. تمدید واقعی در موعد ACME و بارگذاری گواهی روی هر دو listener هنوز باید جداگانه آزموده شود؛ تمدید اجباری را برای تست اجرا نکن.
 
