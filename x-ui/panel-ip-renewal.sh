@@ -8,8 +8,12 @@ config="$state_dir/current/config"
 renew="$state_dir/renew-v1"
 
 # No IP certificate has been configured yet.
-if [ ! -f "$config" ] || [ ! -x "$renew" ]; then
+if [ ! -f "$config" ]; then
     exit 0
+fi
+if [ ! -x "$renew" ]; then
+    echo "ERROR: IP certificate state exists but renew-v1 is missing or not executable: $renew" >&2
+    exit 1
 fi
 
 temporary="$(mktemp "$config.tmp.XXXXXX")"
