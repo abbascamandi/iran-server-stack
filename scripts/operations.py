@@ -221,7 +221,13 @@ def validate_container_scope(service: str, container: dict[str, Any], *, require
         if mount.get("Type") == "bind"
     } - expected_mounts
     if unexpected_binds:
-        raise OperationsError(f"Refusing to operate on {service}: unexpected host bind mount detected")
+        details = ", ".join(
+            f"{source} -> {destination}"
+            for source, destination in sorted(unexpected_binds)
+        )
+        raise OperationsError(
+            f"Refusing to operate on {service}: unexpected host bind mounts: {details}"
+        )
     if service == "x-ui" and require_host_network and (container.get("HostConfig") or {}).get("NetworkMode") != "host":
         raise OperationsError("Refusing to operate on x-ui: container is not using the expected host network")
     if service.startswith("aether-"):
