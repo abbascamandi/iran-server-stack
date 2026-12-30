@@ -21,6 +21,14 @@ ENV_FILE = ROOT / ".env"
 ENV_EXAMPLE = ROOT / ".env.example"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 SECRET_KEY_RE = re.compile(r"(PASS|PASSWORD|TOKEN|SECRET|PRIVATE|CREDENTIAL|API_KEY)", re.I)
+PANEL_ROOT_CRONTAB = """# do daily/weekly/monthly maintenance
+# min   hour    day     month   weekday command
+*/15    *       *       *       *       run-parts /etc/periodic/15min
+0       *       *       *       *       run-parts /etc/periodic/hourly
+0       2       *       *       *       run-parts /etc/periodic/daily
+0       3       *       *       6       run-parts /etc/periodic/weekly
+0       5       1       *       *       run-parts /etc/periodic/monthly
+"""
 
 
 class StackError(Exception):
@@ -275,6 +283,18 @@ def _prepare_runtime_for_services(services: list[str]) -> None:
                 (ROOT / "runtime" / name).mkdir(
                     mode=0o700, parents=True, exist_ok=True
                 )
+            cron_dir = ROOT / "runtime" / "3xui-crontabs"
+            if cron_dir.is_symlink():
+                raise StackError("Refusing to use a symlink as the persistent 3x-ui crontab directory")
+            cron_file = cron_dir / "root"
+            if cron_file.is_symlink():
+                raise StackError("Refusing to use a symlink as the persistent 3x-ui root crontab")
+            if not cron_file.exists():
+                cron_file.write_text(PANEL_ROOT_CRONTAB, encoding="utf-8")
+                try:
+                    os.chmod(cron_file, 0o600)
+                except OSError:
+                    pass
 
 
 def _compose_profile_args(services: list[str]) -> list[str]:
