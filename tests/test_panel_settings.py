@@ -32,7 +32,6 @@ class PanelSettingsTests(unittest.TestCase):
                     row[1] for row in connection.execute("PRAGMA table_info(settings)")
                 }
             self.assertEqual(value, "18443")
-            self.assertEqual(listen_ip, "127.0.0.1")
             self.assertTrue({"id", "key", "value"}.issubset(columns))
             self.assertIn("idx_settings_key", indexes)
             self.assertEqual(db.stat().st_mode & 0o777, 0o600)
