@@ -580,7 +580,7 @@ def health_one(service: str) -> bool:
         return False
     if service == "x-ui":
         try:
-            panel_port = int(_panel_env_value("XUI_PORT", "2053"))
+            panel_port = int(_panel_env_value("XUI_PORT", "20530"))
             subscription_port = int(_panel_env_value("XUI_SUB_PORT", "18443"))
             if not (1 <= panel_port <= 65535 and 1 <= subscription_port <= 65535):
                 raise ValueError
