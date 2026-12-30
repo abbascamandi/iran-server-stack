@@ -36,8 +36,10 @@ def run(command: list[str], *, check: bool = True, timeout: int = 60) -> str:
         command, text=True, capture_output=True, check=False, timeout=timeout
     )
     if check and result.returncode != 0:
+        detail = result.stderr or result.stdout
+        detail = re.sub(r"(?i)(username|password|token)(\s*[:=]\s*)\S+", r"\1\2[REDACTED]", detail)
         raise RuntimeError(
-            f"Command failed ({result.returncode}): {' '.join(command[:3])}"
+            f"Command failed ({result.returncode}): {' '.join(command)}\\n{detail[-3000:]}"
         )
     return result.stdout.strip()
 
