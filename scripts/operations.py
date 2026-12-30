@@ -2090,6 +2090,7 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
     _verify_started_xui()
     runtime_layout_current = _panel_runtime_layout_current(container)
     if new_image == previous_image and runtime_layout_current:
+        stack._prepare_runtime_for_services(["x-ui"], root=ROOT)
         print(f"x-ui already uses candidate image and managed runtime layout {new_image}; no action taken")
         return 0
 
