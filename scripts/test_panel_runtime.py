@@ -94,8 +94,18 @@ def main() -> int:
         runtime_root = Path(temp) / "runtime"
         runtime_dir = runtime_root / "3xui"
         runtime_dir.mkdir(mode=0o700, parents=True)
-        for name in ("acme", "certs"):
+        for name in ("3xui-crontabs", "acme", "certs"):
             (runtime_root / name).mkdir(mode=0o700)
+        cron_file = runtime_root / "3xui-crontabs" / "root"
+        cron_file.write_text(stack.PANEL_ROOT_CRONTAB, encoding="utf-8")
+        cron_file.chmod(0o600)
+        generation = runtime_root / "certs" / "ip" / ".xui-ip-ssl" / "gen.test"
+        generation.mkdir(mode=0o700, parents=True)
+        (runtime_root / "certs" / "ip" / ".xui-ip-ssl" / "current").symlink_to("gen.test")
+        (generation / "config").write_text("managed_reload=old\\nmanaged_ipv4=192.0.2.10\\n", encoding="utf-8")
+        renewal_script = generation / "renew-v1"
+        renewal_script.write_text("#!/bin/sh\\ntouch /tmp/panel-ip-renewal-ran\\n", encoding="utf-8")
+        renewal_script.chmod(0o700)
         db_path = runtime_dir / "x-ui.db"
 
         initialized = panel_settings.ensure_subscription_port(db_path, SUB_CONTAINER_PORT)
@@ -111,7 +121,11 @@ def main() -> int:
             "--label", "com.docker.compose.project=iran-server-stack",
             "--label", "com.docker.compose.service=x-ui",
             "--network", "host",
+            "--entrypoint", "/usr/local/bin/iran-stack-entrypoint.sh",
+            "--volume", f"{ROOT / 'x-ui' / 'docker-entrypoint-wrapper.sh'}:/usr/local/bin/iran-stack-entrypoint.sh:ro",
+            "--volume", f"{ROOT / 'x-ui' / 'panel-ip-renewal.sh'}:/usr/local/sbin/panel-ip-renewal.sh:ro",
             "--volume", f"{runtime_dir}:/etc/x-ui",
+            "--volume", f"{runtime_root / '3xui-crontabs'}:/etc/crontabs",
             "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
             "--volume", f"{runtime_root / 'certs'}:/root/cert",
             "--env", f"XUI_INIT_WEB_BASE_PATH={base_path}",
@@ -150,6 +164,38 @@ def main() -> int:
 
             if read_subscription_port(db_path) != str(SUB_CONTAINER_PORT):
                 raise RuntimeError("subPort changed after both listeners became ready")
+
+            cron_status = run(
+                ["docker", "exec", CONTAINER_NAME, "sh", "-c", "if ps | grep -q '[c]rond'; then echo running; fi"],
+                check=False,
+            )
+            if cron_status != "running":
+                raise RuntimeError("Docker entrypoint wrapper did not start crond")
+            cron_entries = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
+            if "/usr/local/sbin/panel-ip-renewal.sh" not in cron_entries:
+                raise RuntimeError("Persistent root crontab omitted the IP certificate renewal job")
+            menu_script = run([
+                "docker", "exec", CONTAINER_NAME, "grep", "-F",
+                '[[ "${running_in_docker}" == "true" ]] && return 0',
+                "/usr/bin/x-ui",
+            ], check=False)
+            if not menu_script:
+                raise RuntimeError("Docker startup did not guard the upstream OpenRC cron helper")
+
+            run(["docker", "exec", CONTAINER_NAME, "/usr/local/sbin/panel-ip-renewal.sh"])
+            reload_setting = run([
+                "docker", "exec", CONTAINER_NAME, "grep", "^managed_reload=",
+                "/root/cert/ip/.xui-ip-ssl/current/config",
+            ])
+            expected_reload = r"managed_reload=kill\\ -HUP\\ 1\\;\\ sleep 1\\;\\ kill -USR1 1"
+            if reload_setting != expected_reload:
+                raise RuntimeError("IP renewal wrapper did not install the validated Docker reload command")
+            marker = run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                "test -f /tmp/panel-ip-renewal-ran && echo ran",
+            ])
+            if marker != "ran":
+                raise RuntimeError("IP renewal wrapper did not execute renew-v1")
 
             operations.RUNTIME_DIR = runtime_root
             inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
