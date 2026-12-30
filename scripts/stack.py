@@ -142,11 +142,15 @@ def compose_document() -> dict[str, Any]:
             "TZ": "Asia/Tehran",
             "XRAY_VMESS_AEAD_FORCED": "false",
             "XUI_ENABLE_FAIL2BAN": "false",
+            "IRAN_SERVER_STACK_DOCKER": "1",
             "XUI_INIT_WEB_BASE_PATH": "${XUI_INIT_WEB_BASE_PATH:?Set XUI_INIT_WEB_BASE_PATH in .env}",
             "XUI_PORT": "${XUI_PORT:-20530}"
         },
+        "entrypoint": ["/bin/sh", "/usr/local/bin/iran-stack-3xui-entrypoint.sh"],
         "volumes": [
+            "./x-ui/docker-entrypoint-wrapper.sh:/usr/local/bin/iran-stack-3xui-entrypoint.sh:ro",
             "./runtime/3xui:/etc/x-ui",
+            "./runtime/3xui-crontabs:/etc/crontabs",
             "./runtime/acme:/root/.acme.sh",
             "./runtime/certs:/root/cert"
         ],
@@ -267,7 +271,7 @@ def _prepare_runtime_for_services(services: list[str]) -> None:
                 mode=0o700, parents=True, exist_ok=True
             )
         elif service == "x-ui":
-            for name in ("3xui", "acme", "certs", "env"):
+            for name in ("3xui", "3xui-crontabs", "acme", "certs", "env"):
                 (ROOT / "runtime" / name).mkdir(
                     mode=0o700, parents=True, exist_ok=True
                 )

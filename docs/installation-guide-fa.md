@@ -128,6 +128,26 @@ sudo python3 scripts/installer.py --all
 
 پس از نصب پنل، با IP سرور و پورت مدیریت وارد شو؛ نشانی پیش‌فرض به شکل `http://SERVER_IP:20530/PRIVATE_WEB_BASE_PATH/` است. مقدار مسیر را از `.env` همان سرور بردار و آن را عمومی نکن. اگر گواهی معتبر برای IP یا دامنه تنظیم شده است، از `https://` استفاده کن. پورت مدیریت برای دیتابیس موجود فقط با تغییر `XUI_PORT` عوض نمی‌شود؛ مقدار `.env` و Settings → General → Panel Port باید هماهنگ باشند و پس از تغییر، پنل restart شود.
 
+### ماندگاری Cron گواهی IP در 3x-ui
+
+در Docker/Alpine، OpenRC وجود ندارد و Crontab پیش‌فرض کانتینر با Recreate از بین می‌رود. مخزن مسیر `/etc/crontabs` را به `runtime/3xui-crontabs` متصل می‌کند و از EntryPoint سازگار استفاده می‌کند تا `crond` پیش از صدور اولین گواهی نیز فعال باشد. EntryPoint اصلی 3x-ui همچنان اجرا می‌شود تا رفتارهای upstream حفظ شوند.
+
+پس از صدور گواهی IP از منوی 3x-ui، Job تمدید IP باید در Crontab پایدار ثبت شده باشد. بررسی:
+
+```bash
+docker exec x-ui-panel crontab -l
+docker exec x-ui-panel sh -c 'ps | grep "[c]rond"'
+```
+
+پس از Recreate پنل، این دو بررسی را تکرار کن. برای Recreate فقط از ابزار همین checkout استفاده کن تا مسیر Project Directory و Volumeها صحیح بمانند:
+
+```bash
+sudo python3 scripts/stack.py render
+sudo python3 scripts/stack.py up panel
+```
+
+این کار پنل را برای مدت کوتاهی قطع می‌کند و باید فقط روی میزبان آزمایشی و در پنجرهٔ نگهداری انجام شود. تمدید واقعی در موعد ACME و بارگذاری گواهی روی هر دو listener هنوز باید جداگانه آزموده شود؛ تمدید اجباری را برای تست اجرا نکن.
+
 ## ۷. بررسی استقرار
 
 پس از پایان نصب:

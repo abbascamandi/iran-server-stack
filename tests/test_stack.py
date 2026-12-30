@@ -116,6 +116,10 @@ class StackTests(unittest.TestCase):
         self.assertEqual(panel["profiles"], ["panel"])
         self.assertEqual(panel["network_mode"], "host")
         self.assertEqual(panel["environment"]["XUI_PORT"], "${XUI_PORT:-20530}")
+        self.assertEqual(panel["environment"]["IRAN_SERVER_STACK_DOCKER"], "1")
+        self.assertEqual(panel["entrypoint"], ["/bin/sh", "/usr/local/bin/iran-stack-3xui-entrypoint.sh"])
+        self.assertIn("./x-ui/docker-entrypoint-wrapper.sh:/usr/local/bin/iran-stack-3xui-entrypoint.sh:ro", panel["volumes"])
+        self.assertIn("./runtime/3xui-crontabs:/etc/crontabs", panel["volumes"])
         self.assertIn("./runtime/3xui:/etc/x-ui", panel["volumes"])
         self.assertIn("./runtime/acme:/root/.acme.sh", panel["volumes"])
         self.assertIn("./runtime/certs:/root/cert", panel["volumes"])
@@ -133,6 +137,17 @@ class StackTests(unittest.TestCase):
             self.assertTrue((root / "runtime/aether/h2").is_dir())
             self.assertFalse((root / "runtime/aether/psiphon").exists())
             self.assertFalse((root / "runtime/3xui").exists())
+
+    def test_panel_runtime_prepares_persistent_crontab_directory(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            with patch.object(stack, "ROOT", root):
+                stack._prepare_runtime_for_services(["x-ui"])
+            self.assertTrue((root / "runtime/3xui-crontabs").is_dir())
+            self.assertTrue((root / "runtime/3xui").is_dir())
+            self.assertFalse((root / "runtime/aether").exists())
 
     def test_up_can_start_panel_without_starting_aether(self):
         from types import SimpleNamespace
