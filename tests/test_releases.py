@@ -417,7 +417,7 @@ class ReleaseTests(unittest.TestCase):
     def test_xui_deployment_verifier_requires_host_network_and_all_runtime_mounts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            for relative in ("runtime/3xui", "runtime/acme", "runtime/certs"):
+            for relative in ("runtime/3xui", "runtime/3xui-crontabs", "runtime/acme", "runtime/certs"):
                 (root / relative).mkdir(parents=True)
             image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "d" * 64
             container = {
@@ -429,6 +429,7 @@ class ReleaseTests(unittest.TestCase):
                 "HostConfig": {"NetworkMode": "host"},
                 "Mounts": [
                     {"Type": "bind", "Source": str(root / "runtime/3xui"), "Destination": "/etc/x-ui"},
+                    {"Type": "bind", "Source": str(root / "runtime/3xui-crontabs"), "Destination": "/etc/crontabs"},
                     {"Type": "bind", "Source": str(root / "runtime/acme"), "Destination": "/root/.acme.sh"},
                     {"Type": "bind", "Source": str(root / "runtime/certs"), "Destination": "/root/cert"},
                 ],
