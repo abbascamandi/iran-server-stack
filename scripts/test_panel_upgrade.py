@@ -133,12 +133,6 @@ def start_panel(name: str, image: str, runtime: Path, *, database_read_only: boo
         "--env", "TZ=UTC",
         "--env", "XUI_ENABLE_FAIL2BAN=false",
     ]
-    if database_read_only:
-        # Make the persistent panel-state mount read-only so SQLite cannot
-        # create a writable WAL/SHM sidecar beside the read-only database file.
-        # A candidate requiring a DB migration must fail closed without altering
-        # the old database or its sidecar state.
-        pass
     args.extend([image, "/usr/local/bin/iran-stack-entrypoint.sh"])
     run(args, timeout=60)
     return wait_for_panel(name, runtime / "3xui" / "x-ui.db", time.monotonic() + STARTUP_TIMEOUT)
@@ -455,10 +449,9 @@ def main() -> int:
             before = operations.create_snapshot("x-ui", baseline_image, "pre-update")
             print(f"PASS: baseline {BASELINE_VERSION} started and a consistent pre-update snapshot was created.")
 
-            # Failure injection: make only the existing SQLite file read-only.
-            # v3.13.5 must not limp into service or damage the v3.12.0 database
-            # when its migration cannot write. Container output is intentionally
-            # suppressed because startup logs may contain generated credentials.
+            # Failure injection: make the persistent panel-state mount read-only.
+            # v3.13.5 must fail closed if its migration needs writes, without
+            # altering the v3.12.0 database or its sidecar state.
             database_before_failed_attempt = hashlib.sha256(db_path.read_bytes()).hexdigest()
             failure_name = f"xui-upgrade-failure-{os.getpid()}"
             failed_start = False
