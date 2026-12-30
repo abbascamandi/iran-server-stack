@@ -116,6 +116,10 @@ class StackTests(unittest.TestCase):
         self.assertEqual(panel["profiles"], ["panel"])
         self.assertEqual(panel["network_mode"], "host")
         self.assertEqual(panel["environment"]["XUI_PORT"], "${XUI_PORT:-20530}")
+        self.assertEqual(panel["environment"]["IRAN_SERVER_STACK_DOCKER"], "1")
+        self.assertEqual(panel["entrypoint"], ["/bin/sh", "/usr/local/bin/iran-stack-3xui-entrypoint.sh"])
+        self.assertIn("./x-ui/docker-entrypoint-wrapper.sh:/usr/local/bin/iran-stack-3xui-entrypoint.sh:ro", panel["volumes"])
+        self.assertIn("./runtime/3xui-crontabs:/etc/crontabs", panel["volumes"])
         self.assertIn("./runtime/3xui:/etc/x-ui", panel["volumes"])
         self.assertIn("./runtime/acme:/root/.acme.sh", panel["volumes"])
         self.assertIn("./runtime/certs:/root/cert", panel["volumes"])
@@ -127,12 +131,109 @@ class StackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             args = SimpleNamespace(targets=["h2"], all=False, panel=False)
-            with patch.object(stack, "ROOT", root), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose", return_value=0) as run:
+            with patch.object(stack, "ROOT", root), patch.object(stack, "_read_existing_panel_crontab", return_value=None), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose", return_value=0) as run:
                 self.assertEqual(stack.cmd_up(args), 0)
             self.assertEqual(run.call_args.args[0], ["up", "-d", "--no-deps", "aether-h2"])
             self.assertTrue((root / "runtime/aether/h2").is_dir())
             self.assertFalse((root / "runtime/aether/psiphon").exists())
             self.assertFalse((root / "runtime/3xui").exists())
+
+    def test_panel_runtime_prepares_persistent_crontab_directory(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            with patch.object(stack, "ROOT", root), patch.object(
+                stack, "_read_existing_panel_crontab", return_value=None
+            ):
+                stack._prepare_runtime_for_services(["x-ui"])
+            self.assertTrue((root / "runtime/3xui-crontabs").is_dir())
+            cron_file = root / "runtime/3xui-crontabs/root"
+            self.assertTrue(cron_file.is_file())
+            self.assertIn("run-parts /etc/periodic/hourly", cron_file.read_text(encoding="utf-8"))
+            self.assertEqual(cron_file.stat().st_mode & 0o777, 0o600)
+            self.assertTrue((root / "runtime/3xui").is_dir())
+            self.assertFalse((root / "runtime/aether").exists())
+
+    def test_panel_runtime_refuses_to_import_crontab_from_foreign_container(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            for name in ("3xui", "acme", "certs"):
+                (runtime / name).mkdir(parents=True)
+            container = {
+                "Config": {"Labels": {
+                    "com.docker.compose.project": "some-other-project",
+                    "com.docker.compose.service": "x-ui",
+                    "com.docker.compose.project.working_dir": str(root),
+                }},
+                "HostConfig": {"NetworkMode": "host"},
+                "Mounts": [
+                    {"Type": "bind", "Source": str(runtime / "3xui"), "Destination": "/etc/x-ui"},
+                    {"Type": "bind", "Source": str(runtime / "acme"), "Destination": "/root/.acme.sh"},
+                    {"Type": "bind", "Source": str(runtime / "certs"), "Destination": "/root/cert"},
+                ],
+            }
+            fake = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
+            with patch.object(stack.subprocess, "run", return_value=fake):
+                with self.assertRaises(stack.StackError):
+                    stack._prepare_runtime_for_services(["x-ui"], root=root)
+            self.assertFalse((runtime / "3xui-crontabs" / "root").exists())
+
+    def test_panel_runtime_never_overwrites_existing_host_crontab(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            cron_file = root / "runtime" / "3xui-crontabs" / "root"
+            cron_file.parent.mkdir(parents=True)
+            cron_file.write_text("existing-custom-job\n", encoding="utf-8")
+            with patch.object(stack, "ROOT", root), patch.object(
+                stack, "_read_existing_panel_crontab"
+            ) as migrate:
+                stack._prepare_runtime_for_services(["x-ui"])
+            migrate.assert_not_called()
+            self.assertEqual(cron_file.read_text(encoding="utf-8"), "existing-custom-job\n")
+
+    def test_panel_runtime_imports_existing_owned_container_crontab_before_mount(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            for name in ("3xui", "acme", "certs"):
+                (runtime / name).mkdir(parents=True)
+            container = {
+                "Config": {"Labels": {
+                    "com.docker.compose.project": "iran-server-stack",
+                    "com.docker.compose.service": "x-ui",
+                    "com.docker.compose.project.working_dir": str(root),
+                }},
+                "HostConfig": {"NetworkMode": "host"},
+                "Mounts": [
+                    {"Type": "bind", "Source": str(runtime / "3xui"), "Destination": "/etc/x-ui"},
+                    {"Type": "bind", "Source": str(runtime / "acme"), "Destination": "/root/.acme.sh"},
+                    {"Type": "bind", "Source": str(runtime / "certs"), "Destination": "/root/cert"},
+                ],
+            }
+            def fake_docker(command, **kwargs):
+                if command[:2] == ["docker", "inspect"]:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
+                if command[:2] == ["docker", "cp"]:
+                    Path(command[-1]).write_text("19 * * * * /root/cert/ip/renew-v1\n", encoding="utf-8")
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                raise AssertionError("Unexpected Docker command")
+            with patch.object(stack.subprocess, "run", side_effect=fake_docker):
+                stack._prepare_runtime_for_services(["x-ui"], root=root)
+            imported = runtime / "3xui-crontabs" / "root"
+            self.assertEqual(imported.read_text(encoding="utf-8"), "19 * * * * /root/cert/ip/renew-v1\n")
+            self.assertEqual(imported.stat().st_mode & 0o777, 0o600)
 
     def test_up_can_start_panel_without_starting_aether(self):
         from types import SimpleNamespace

@@ -69,6 +69,7 @@ def service_roots(service: str) -> list[Path]:
     if instance_id == "x-ui":
         return [
             RUNTIME_DIR / "3xui",
+            RUNTIME_DIR / "3xui-crontabs",
             RUNTIME_DIR / "acme",
             RUNTIME_DIR / "certs",
         ]
@@ -83,8 +84,9 @@ def required_mount_mapping(service: str) -> dict[Path, str]:
     if service == "x-ui":
         return {
             roots[0]: "/etc/x-ui",
-            roots[1]: "/root/.acme.sh",
-            roots[2]: "/root/cert",
+            roots[1]: "/etc/crontabs",
+            roots[2]: "/root/.acme.sh",
+            roots[3]: "/root/cert",
         }
     return {roots[0]: "/data"}
 
@@ -183,6 +185,23 @@ def inspect_container_optional(service: str) -> dict[str, Any] | None:
         raise OperationsError(f"Docker returned invalid container data for {container_name}")
     return container
 
+def _panel_runtime_layout_current(container: dict[str, Any]) -> bool:
+    actual_binds = {
+        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+        for mount in (container.get("Mounts") or [])
+        if mount.get("Type") == "bind" and mount.get("Source")
+    }
+    expected = {
+        (os.path.realpath(source), destination)
+        for source, destination in required_mount_mapping("x-ui").items()
+    }
+    wrapper = (
+        os.path.realpath(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"),
+        "/usr/local/bin/iran-stack-3xui-entrypoint.sh",
+    )
+    return actual_binds == expected | {wrapper}
+
+
 def validate_container_scope(service: str, container: dict[str, Any], *, require_host_network: bool = True) -> None:
     """Reject containers not owned by this Compose project and checkout."""
     labels = (container.get("Config") or {}).get("Labels") or {}
@@ -200,19 +219,39 @@ def validate_container_scope(service: str, container: dict[str, Any], *, require
         for mount in (container.get("Mounts") or [])
         if mount.get("Source")
     }
+    actual_binds = {
+        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+        for mount in (container.get("Mounts") or [])
+        if mount.get("Type") == "bind" and mount.get("Source")
+    }
     expected_mounts = {
         (os.path.realpath(source), destination)
         for source, destination in required_mount_mapping(service).items()
     }
-    if not expected_mounts.issubset(actual_mounts):
-        raise OperationsError(
-            f"Refusing to operate on {service}: runtime mount paths/destinations do not match this checkout"
+    if service == "x-ui":
+        legacy_mounts = {
+            item for item in expected_mounts if item[1] != "/etc/crontabs"
+        }
+        wrapper_mount = (
+            os.path.realpath(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"),
+            "/usr/local/bin/iran-stack-3xui-entrypoint.sh",
         )
-    unexpected_binds = {
-        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
-        for mount in (container.get("Mounts") or [])
-        if mount.get("Type") == "bind"
-    } - expected_mounts
+        current_mounts = expected_mounts | {wrapper_mount}
+        if actual_binds == legacy_mounts:
+            accepted_mounts = legacy_mounts
+        elif actual_binds == current_mounts:
+            accepted_mounts = current_mounts
+        else:
+            raise OperationsError(
+                "Refusing to operate on x-ui: panel runtime mounts are neither the safe legacy layout nor the managed Docker layout"
+            )
+    else:
+        if not expected_mounts.issubset(actual_mounts):
+            raise OperationsError(
+                f"Refusing to operate on {service}: runtime mount paths/destinations do not match this checkout"
+            )
+        accepted_mounts = expected_mounts
+    unexpected_binds = actual_binds - accepted_mounts
     if unexpected_binds:
         raise OperationsError(f"Refusing to operate on {service}: unexpected host bind mount detected")
     if service == "x-ui" and require_host_network and (container.get("HostConfig") or {}).get("NetworkMode") != "host":
@@ -1015,6 +1054,10 @@ def validate_image_for_service(service: str, image: str) -> None:
 
 def create_snapshot(service: str, image: str, reason: str, *, include_manifest: bool = False) -> dict[str, Any]:
     validate_image_for_service(service, image)
+    if service == "x-ui":
+        # On the first backup/update after introducing the persistent cron
+        # volume, import the old container-layer crontab before snapshotting.
+        stack._prepare_runtime_for_services(["x-ui"], root=ROOT)
     roots = service_roots(service)
     if include_manifest:
         if not service.startswith("aether-"):
@@ -2045,13 +2088,17 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
         raise OperationsError("Running 3x-ui image does not match the active lock; refusing an untracked upgrade")
     validate_image_for_service(service, previous_image)
     _verify_started_xui()
-    if new_image == previous_image:
-        print(f"x-ui already uses candidate image {new_image}; no action taken")
+    runtime_layout_current = _panel_runtime_layout_current(container)
+    if new_image == previous_image and runtime_layout_current:
+        stack._prepare_runtime_for_services(["x-ui"], root=ROOT)
+        print(f"x-ui already uses candidate image and managed runtime layout {new_image}; no action taken")
         return 0
 
     previous_lock = dict(stack.load_lock()["components"]["x-ui"])
     env_file = env_file_for(service)
     confirm("UPDATE x-ui", args.yes)
+    # Import the old root crontab before stopping or recreating the panel.
+    stack._prepare_runtime_for_services(["x-ui"], root=ROOT)
     with image_override(service, new_image) as override:
         run_compose(service, ["pull", service], env_file, override)
         try:
