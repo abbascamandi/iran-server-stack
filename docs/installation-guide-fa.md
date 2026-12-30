@@ -333,7 +333,7 @@ python3 scripts/xray.py
 
 ## ۹. دامنه، گواهی و فایروال
 
-پس از نصب و تعیین Inboundهای Xray، راهنمای [فایروال UFW](firewall-runbook-fa.md) را دنبال کن. ابتدا `sudo python3 scripts/firewall.py plan` را اجرا و فهرست SSH، پورت مدیریت، Subscription و Inboundهای TCP/UDP را بازبینی کن؛ سپس با `sudo python3 scripts/firewall.py apply` و تأیید صریح، سیاست Default Deny را فعال کن. نشست SSH فعلی را تا زمان آزمایش اتصال از نشست دوم باز نگه دار. این ماژول قوانین UFW موجود و ناشناس را reset نمی‌کند و اگر سیاست قبلی با طرح ناسازگار باشد، متوقف می‌شود.
+پس از نصب و تعیین Inboundهای Xray، راهنمای [فایروال UFW](firewall-runbook-fa.md) را دنبال کن. ابتدا `sudo python3 scripts/firewall.py plan` را اجرا و فهرست SSH، پورت مدیریت، Subscription و Inboundهای TCP/UDP را بازبینی کن؛ سپس با `sudo python3 scripts/firewall.py apply` و تأیید صریح، سیاست ورودی Default Deny را فعال کن. نشست SSH فعلی را تا زمان آزمایش اتصال از نشست دوم باز نگه دار. این ماژول قوانین UFW موجود و ناشناس را reset نمی‌کند و اگر سیاست قبلی با طرح ناسازگار باشد، متوقف می‌شود.
 
 UFW در مسیر نصب پیش‌نیازها نصب می‌شود، اما خودکار فعال نمی‌شود. روی میزبان موجود اگر UFW نصب نیست، ابتدا آن را با `sudo apt-get install ufw` نصب کن. پورت‌های Inbound Xray را در `FIREWALL_EXTRA_TCP_PORTS` و `FIREWALL_EXTRA_UDP_PORTS` تعریف کن؛ پورت SSH و پورت‌های پنل در صورت وجود دیتابیس به‌صورت خودکار شناسایی می‌شوند. توجه کن Docker برای port publishing عمومی ممکن است از قواعد معمول UFW عبور کند؛ در این مخزن پورت‌های Aether فقط روی Loopback هستند و پنل/Xray از Host Networking استفاده می‌کنند.
 
