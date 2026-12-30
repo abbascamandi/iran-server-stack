@@ -2186,8 +2186,12 @@ class PanelHealthTests(unittest.TestCase):
                 }
             },
             "Mounts": [
-                {"Type": "bind", "Source": str(source), "Destination": destination}
-                for source, destination in roots.items()
+                *[
+                    {"Type": "bind", "Source": str(source), "Destination": destination}
+                    for source, destination in roots.items()
+                ],
+                {"Type": "bind", "Source": str(operations.PANEL_ENTRYPOINT_WRAPPER), "Destination": "/usr/local/bin/iran-stack-entrypoint.sh"},
+                {"Type": "bind", "Source": str(operations.PANEL_IP_RENEWAL_WRAPPER), "Destination": "/usr/local/sbin/panel-ip-renewal.sh"},
             ],
             "HostConfig": {"NetworkMode": "bridge"},
         }
