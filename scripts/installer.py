@@ -550,7 +550,7 @@ def prepare_panel_settings(root: Path = ROOT) -> None:
     if initialized:
         print(
             f"Initialized 3x-ui subscription port TCP/{port} and bound "
-            "the management panel to 127.0.0.1 (SSH tunnel only)."
+            f"management panel port TCP/{configured_panel_port(root)}."
         )
 
 
