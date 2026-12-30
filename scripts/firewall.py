@@ -32,6 +32,10 @@ class Rule:
     def command(self) -> str:
         return f"ufw allow {self.port}/{self.protocol} comment '{MARKER}: {self.purpose}'"
 
+    @property
+    def argv(self) -> list[str]:
+        return ["ufw", "allow", f"{self.port}/{self.protocol}", "comment", f"{MARKER}: {self.purpose}"]
+
 
 def run(command: Sequence[str], *, timeout: int = 15) -> subprocess.CompletedProcess[str]:
     try:
@@ -228,7 +232,10 @@ def plan_text(rules: list[Rule]) -> str:
 
 def cmd_plan(_: argparse.Namespace) -> int:
     rules, _ = build_plan()
-    check_ipv6_enabled()
+    if Path("/etc/default/ufw").is_file():
+        check_ipv6_enabled()
+    else:
+        print("NOTE: UFW is not installed yet; apply requires UFW and IPv6 support.")
     print(plan_text(rules))
     print("\nNo firewall rules were changed.")
     return 0
@@ -261,7 +268,7 @@ def apply_plan(rules: list[Rule], runner: Callable[..., subprocess.CompletedProc
         command = rule.command
         if command in existing:
             continue
-        result = runner(command.split(" "))
+        result = runner(rule.argv)
         if result.returncode != 0:
             raise FirewallError(f"Failed to add firewall rule for {rule.protocol}/{rule.port}")
     if not active:
