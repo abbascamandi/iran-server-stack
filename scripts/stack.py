@@ -301,8 +301,8 @@ def _read_existing_panel_crontab(root: Path, cron_dir: Path) -> bytes | None:
     if labels.get("com.docker.compose.project") != "iran-server-stack" or labels.get("com.docker.compose.service") != "x-ui":
         raise StackError("Refusing to import crontab from a container not owned by this iran-server-stack checkout")
     working_dir = labels.get("com.docker.compose.project.working_dir")
-    if working_dir and os.path.realpath(working_dir) != os.path.realpath(root):
-        raise StackError("Refusing to import crontab from a panel container created by a different checkout path")
+    if not isinstance(working_dir, str) or not working_dir or os.path.realpath(working_dir) != os.path.realpath(root):
+        raise StackError("Refusing to import crontab from a panel container without a matching checkout path label")
     if (container.get("HostConfig") or {}).get("NetworkMode") != "host":
         raise StackError("Refusing to import crontab from a panel container with unexpected network mode")
 
