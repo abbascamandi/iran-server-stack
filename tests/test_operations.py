@@ -2246,19 +2246,21 @@ class PanelHealthTests(unittest.TestCase):
         }
         container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}, "Mounts": []}
         backup = {"backup_id": "20261230T120000Z-x-ui-1234abcd"}
-        with patch.object(operations.stack, "render"), \\
-             patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \\
-             patch.object(operations, "candidate_image", return_value=(previous["image"], "v3.13.5")), \\
-             patch.object(operations, "inspect_container", return_value=container), \\
-             patch.object(operations, "_verify_started_xui"), \\
-             patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \\
-             patch.object(operations, "confirm"), \\
-             patch.object(operations.stack, "_prepare_runtime_for_services") as prepare, \\
-             patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \\
-             patch.object(operations, "run_compose") as compose, \\
-             patch.object(operations, "create_snapshot", return_value=backup) as snapshot, \\
-             patch.object(operations, "write_metadata"), \\
-             patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")):
+        with (
+            patch.object(operations.stack, "render"),
+            patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}),
+            patch.object(operations, "candidate_image", return_value=(previous["image"], "v3.13.5")),
+            patch.object(operations, "inspect_container", return_value=container),
+            patch.object(operations, "_verify_started_xui"),
+            patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")),
+            patch.object(operations, "confirm"),
+            patch.object(operations.stack, "_prepare_runtime_for_services") as prepare,
+            patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))),
+            patch.object(operations, "run_compose") as compose,
+            patch.object(operations, "create_snapshot", return_value=backup) as snapshot,
+            patch.object(operations, "write_metadata"),
+            patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")),
+        ):
             self.assertEqual(operations.cmd_update_xui(SimpleNamespace(yes=True)), 0)
         prepare.assert_called_once_with(["x-ui"], root=operations.ROOT)
         snapshot.assert_called_once_with("x-ui", previous["image"], "pre-update")
