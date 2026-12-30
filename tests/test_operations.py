@@ -2207,7 +2207,7 @@ class PanelHealthTests(unittest.TestCase):
         backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
         with patch.object(operations.stack, "render"), \
              patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
-             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.5")), \
              patch.object(operations, "inspect_container", return_value=container), \
              patch.object(operations, "_verify_started_xui") as health, \
              patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
@@ -2225,7 +2225,7 @@ class PanelHealthTests(unittest.TestCase):
         self.assertEqual(compose.call_args_list[0].args[1][:2], ["pull", "x-ui"])
         self.assertEqual(compose.call_args_list[1].args[1][:2], ["stop", "x-ui"])
         self.assertEqual(compose.call_args_list[2].args[1][-1], "x-ui")
-        self.assertEqual(metadata.call_args.args[1]["updated_version"], "v3.13.0")
+        self.assertEqual(metadata.call_args.args[1]["updated_version"], "v3.13.5")
 
     def test_update_xui_health_failure_invokes_automatic_rollback(self):
         previous = {
@@ -2240,7 +2240,7 @@ class PanelHealthTests(unittest.TestCase):
         backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
         with patch.object(operations.stack, "render"), \
              patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
-             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.5")), \
              patch.object(operations, "inspect_container", return_value=container), \
              patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
              patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
@@ -2271,7 +2271,7 @@ class PanelHealthTests(unittest.TestCase):
         backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
         with patch.object(operations.stack, "render"), \
              patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
-             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.5")), \
              patch.object(operations, "inspect_container", return_value=container), \
              patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
              patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
