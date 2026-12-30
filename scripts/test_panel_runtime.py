@@ -172,7 +172,7 @@ def main() -> int:
             if cron_status != "running":
                 raise RuntimeError("Docker entrypoint wrapper did not start crond")
             cron_entries = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
-            if "/usr/local/sbin/panel-ip-renewal.sh" not in cron_entries:
+            if "/bin/sh /usr/local/sbin/panel-ip-renewal.sh" not in cron_entries:
                 raise RuntimeError("Persistent root crontab omitted the IP certificate renewal job")
             menu_script = run([
                 "docker", "exec", CONTAINER_NAME, "grep", "-F",
@@ -182,7 +182,7 @@ def main() -> int:
             if not menu_script:
                 raise RuntimeError("Docker startup did not guard the upstream OpenRC cron helper")
 
-            run(["docker", "exec", CONTAINER_NAME, "/usr/local/sbin/panel-ip-renewal.sh"])
+            run(["docker", "exec", CONTAINER_NAME, "sh", "/usr/local/sbin/panel-ip-renewal.sh"])
             reload_setting = run([
                 "docker", "exec", CONTAINER_NAME, "grep", "^managed_reload=",
                 "/root/cert/ip/.xui-ip-ssl/current/config",
