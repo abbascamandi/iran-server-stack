@@ -179,6 +179,11 @@ def main() -> int:
             if read_subscription_port(db_path) != str(SUB_CONTAINER_PORT):
                 raise RuntimeError("subPort changed after both listeners became ready")
 
+            run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                'grep -Fq "# iran-server-stack Docker OpenRC bypass" /usr/bin/x-ui && grep -Fq \'local reloadCmd="kill -HUP 1; sleep 1; kill -USR1 1"\' /usr/bin/x-ui',
+            ])
+
             operations.RUNTIME_DIR = runtime_root
             inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
             operations.validate_container_scope("x-ui", inspected, require_host_network=True)
