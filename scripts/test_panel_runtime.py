@@ -119,11 +119,12 @@ fi
         cron_file = runtime_root / "3xui-crontabs" / "root"
         cron_file.write_text(stack.PANEL_ROOT_CRONTAB, encoding="utf-8")
         cron_file.chmod(0o600)
-        generation = runtime_root / "certs" / "ip" / ".xui-ip-ssl" / "gen.test"
+        state_dir = runtime_root / "certs" / "ip" / ".xui-ip-ssl"
+        generation = state_dir / "gen.test"
         generation.mkdir(mode=0o700, parents=True)
-        (runtime_root / "certs" / "ip" / ".xui-ip-ssl" / "current").symlink_to("gen.test")
+        (state_dir / "current").symlink_to("gen.test")
         (generation / "config").write_text("managed_reload=old\nmanaged_ipv4=192.0.2.10\n", encoding="utf-8")
-        renewal_script = generation / "renew-v1"
+        renewal_script = state_dir / "renew-v1"
         renewal_script.write_text("#!/bin/sh\ntouch /tmp/panel-ip-renewal-ran\n", encoding="utf-8")
         renewal_script.chmod(0o700)
         db_path = runtime_dir / "x-ui.db"
@@ -225,7 +226,7 @@ fi
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
                 "ls -la /root/cert/ip/.xui-ip-ssl/current && "
                 "test -f /root/cert/ip/.xui-ip-ssl/current/config && "
-                "test -x /root/cert/ip/.xui-ip-ssl/current/renew-v1 && echo ready",
+                "test -x /root/cert/ip/.xui-ip-ssl/renew-v1 && echo ready",
             ])
             if cert_state.splitlines()[-1] != "ready":
                 raise RuntimeError(f"Synthetic IP certificate state is not visible inside container: {cert_state}")
