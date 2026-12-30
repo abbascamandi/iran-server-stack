@@ -100,7 +100,11 @@ def main() -> int:
         acme_script.write_text(
             """#!/bin/sh
 if [ "$1" = "--install-cronjob" ]; then
-  (crontab -l 2>/dev/null; printf '%s\\n' '59 4,10,16,22 * * * /root/.acme.sh/acme.sh --cron --home /root/.acme.sh > /dev/null') | crontab -
+  tmp=$(mktemp)
+  crontab -l > "$tmp"
+  printf '%s\\n' '59 4,10,16,22 * * * /root/.acme.sh/acme.sh --cron --home /root/.acme.sh > /dev/null' >> "$tmp"
+  crontab "$tmp"
+  rm -f "$tmp"
 fi
 """,
             encoding="utf-8",
