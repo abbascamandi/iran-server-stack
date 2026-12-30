@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import secrets
 import socket
 import sqlite3
@@ -82,6 +83,22 @@ def check_panel_http(port: int, base_path: str, deadline: float) -> bool:
     return False
 
 
+def safe_container_diagnostics() -> str:
+    state = run([
+        "docker", "inspect", "--format",
+        "{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}",
+        CONTAINER_NAME,
+    ], check=False)
+    logs = run(["docker", "logs", "--tail", "60", CONTAINER_NAME], check=False)
+    safe_lines = []
+    for line in logs.splitlines():
+        if re.search(r"(?i)(password|token|secret|credential|uuid|web.?base.?path|private.?key|sub.?id)", line):
+            safe_lines.append("[redacted sensitive log line]")
+        else:
+            safe_lines.append(line[:400])
+    return "Container state: " + (state or "unavailable") + "\nSanitized logs:\n" + "\n".join(safe_lines[-40:])
+
+
 def start_panel_container(image: str, runtime_root: Path, base_path: str) -> None:
     run([
         "docker", "run", "--detach",
@@ -140,7 +157,10 @@ def main() -> int:
                     CONTAINER_NAME,
                 ])
                 if state != "true":
-                    raise RuntimeError("Pinned 3x-ui container exited during startup")
+                    raise RuntimeError(
+                        "Pinned 3x-ui container exited during startup\n"
+                        + safe_container_diagnostics()
+                    )
                 if read_subscription_port(db_path) == str(SUB_CONTAINER_PORT):
                     if wait_for_tcp(sub_host_port, min(deadline, time.monotonic() + 3)):
                         break
@@ -191,7 +211,10 @@ def main() -> int:
             run(["docker", "rm", "--force", CONTAINER_NAME], timeout=30)
             start_panel_container(image, runtime_root, base_path)
             if not wait_for_tcp(PANEL_CONTAINER_PORT, time.monotonic() + STARTUP_TIMEOUT):
-                raise RuntimeError("Panel listener did not recover after container recreation")
+                raise RuntimeError(
+                    "Panel listener did not recover after container recreation\n"
+                    + safe_container_diagnostics()
+                )
             if not wait_for_tcp(SUB_CONTAINER_PORT, time.monotonic() + STARTUP_TIMEOUT):
                 raise RuntimeError("Subscription listener did not recover after container recreation")
             cron_after_recreate = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
