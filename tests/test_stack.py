@@ -155,6 +155,21 @@ class StackTests(unittest.TestCase):
             self.assertTrue((root / "runtime/3xui").is_dir())
             self.assertFalse((root / "runtime/aether").exists())
 
+    def test_panel_runtime_never_overwrites_existing_host_crontab(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            cron_file = root / "runtime" / "3xui-crontabs" / "root"
+            cron_file.parent.mkdir(parents=True)
+            cron_file.write_text("existing-custom-job\\n", encoding="utf-8")
+            with patch.object(stack, "ROOT", root), patch.object(
+                stack, "_read_existing_panel_crontab"
+            ) as migrate:
+                stack._prepare_runtime_for_services(["x-ui"])
+            migrate.assert_not_called()
+            self.assertEqual(cron_file.read_text(encoding="utf-8"), "existing-custom-job\\n")
+
     def test_panel_runtime_imports_existing_owned_container_crontab_before_mount(self):
         import json
         import tempfile
