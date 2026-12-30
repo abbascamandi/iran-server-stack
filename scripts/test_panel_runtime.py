@@ -94,7 +94,7 @@ def main() -> int:
         runtime_root = Path(temp) / "runtime"
         runtime_dir = runtime_root / "3xui"
         runtime_dir.mkdir(mode=0o700, parents=True)
-        for name in ("acme", "certs"):
+        for name in ("3xui-crontabs", "acme", "certs"):
             (runtime_root / name).mkdir(mode=0o700)
         db_path = runtime_dir / "x-ui.db"
 
@@ -112,6 +112,7 @@ def main() -> int:
             "--label", "com.docker.compose.service=x-ui",
             "--network", "host",
             "--volume", f"{runtime_dir}:/etc/x-ui",
+            "--volume", f"{runtime_root / '3xui-crontabs'}:/etc/crontabs",
             "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
             "--volume", f"{runtime_root / 'certs'}:/root/cert",
             "--env", f"XUI_INIT_WEB_BASE_PATH={base_path}",
