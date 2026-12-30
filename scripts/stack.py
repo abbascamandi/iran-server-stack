@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -271,31 +272,117 @@ def resolve_target_services(
     return services
 
 
-def _prepare_runtime_for_services(services: list[str]) -> None:
+def _read_existing_panel_crontab(root: Path, cron_dir: Path) -> bytes | None:
+    """Import the old container-layer root crontab before adding its bind mount.
+
+    Only a container owned by this checkout with the exact legacy runtime mounts
+    is eligible. docker cp also works when the old container is stopped.
+    """
+    container_name = "x-ui-panel"
+    try:
+        inspected = subprocess.run(
+            ["docker", "inspect", container_name],
+            capture_output=True, text=True, check=False, timeout=20
+        )
+    except FileNotFoundError as exc:
+        raise StackError("Docker CLI is required to migrate the existing panel crontab") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise StackError("Timed out inspecting the existing panel before crontab migration") from exc
+    if inspected.returncode != 0:
+        detail = (inspected.stderr or inspected.stdout or "").lower()
+        if "no such object" in detail or "no such container" in detail:
+            return None
+        raise StackError("Could not safely inspect x-ui-panel before crontab migration")
+    try:
+        container = json.loads(inspected.stdout)[0]
+    except (json.JSONDecodeError, IndexError, TypeError) as exc:
+        raise StackError("Docker returned invalid inspect data for x-ui-panel") from exc
+    labels = (container.get("Config") or {}).get("Labels") or {}
+    if labels.get("com.docker.compose.project") != "iran-server-stack" or labels.get("com.docker.compose.service") != "x-ui":
+        raise StackError("Refusing to import crontab from a container not owned by this iran-server-stack checkout")
+    working_dir = labels.get("com.docker.compose.project.working_dir")
+    if working_dir and os.path.realpath(working_dir) != os.path.realpath(root):
+        raise StackError("Refusing to import crontab from a panel container created by a different checkout path")
+    if (container.get("HostConfig") or {}).get("NetworkMode") != "host":
+        raise StackError("Refusing to import crontab from a panel container with unexpected network mode")
+
+    actual_mounts = {
+        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+        for mount in (container.get("Mounts") or [])
+        if mount.get("Type") == "bind" and mount.get("Source")
+    }
+    legacy_mounts = {
+        (os.path.realpath(root / "runtime" / "3xui"), "/etc/x-ui"),
+        (os.path.realpath(root / "runtime" / "acme"), "/root/.acme.sh"),
+        (os.path.realpath(root / "runtime" / "certs"), "/root/cert"),
+    }
+    current_mounts = legacy_mounts | {
+        (os.path.realpath(root / "runtime" / "3xui-crontabs"), "/etc/crontabs")
+    }
+    if actual_mounts not in (legacy_mounts, current_mounts):
+        raise StackError("Refusing crontab migration: existing panel runtime mounts do not match this checkout")
+
+    fd, temporary_name = tempfile.mkstemp(prefix=".root-crontab-import-", dir=cron_dir)
+    os.close(fd)
+    temporary_path = Path(temporary_name)
+    temporary_path.unlink()
+    try:
+        copied = subprocess.run(
+            ["docker", "cp", f"{container_name}:/etc/crontabs/root", str(temporary_path)],
+            capture_output=True, text=True, check=False, timeout=20
+        )
+        if copied.returncode == 0:
+            try:
+                content = temporary_path.read_bytes()
+                content.decode("utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise StackError("Existing panel root crontab is unreadable; refusing to replace it") from exc
+            if b"\x00" in content:
+                raise StackError("Existing panel root crontab contains binary data; refusing to replace it")
+            return content
+        detail = (copied.stderr or copied.stdout or "").lower()
+        if "could not find the file" in detail or "no such file or directory" in detail:
+            return None
+        raise StackError("Could not safely copy the existing panel root crontab")
+    except subprocess.TimeoutExpired as exc:
+        raise StackError("Timed out copying the existing panel root crontab") from exc
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def _prepare_runtime_for_services(services: list[str], *, root: Path | None = None) -> None:
+    root = ROOT if root is None else root
     for service in services:
         if service.startswith("aether-"):
             instance_id = service.removeprefix("aether-")
-            (ROOT / "runtime" / "aether" / instance_id).mkdir(
+            (root / "runtime" / "aether" / instance_id).mkdir(
                 mode=0o700, parents=True, exist_ok=True
             )
         elif service == "x-ui":
-            for name in ("3xui", "3xui-crontabs", "acme", "certs", "env"):
-                (ROOT / "runtime" / name).mkdir(
-                    mode=0o700, parents=True, exist_ok=True
-                )
-            cron_dir = ROOT / "runtime" / "3xui-crontabs"
+            cron_dir = root / "runtime" / "3xui-crontabs"
             if cron_dir.is_symlink():
                 raise StackError("Refusing to use a symlink as the persistent 3x-ui crontab directory")
+            for name in ("3xui", "3xui-crontabs", "acme", "certs", "env"):
+                (root / "runtime" / name).mkdir(
+                    mode=0o700, parents=True, exist_ok=True
+                )
             cron_file = cron_dir / "root"
             if cron_file.is_symlink():
                 raise StackError("Refusing to use a symlink as the persistent 3x-ui root crontab")
             if not cron_file.exists():
-                cron_file.write_text(PANEL_ROOT_CRONTAB, encoding="utf-8")
+                imported = _read_existing_panel_crontab(root, cron_dir)
+                content = imported if imported is not None else PANEL_ROOT_CRONTAB.encode("utf-8")
+                fd, temporary_name = tempfile.mkstemp(prefix=".root-crontab-", dir=cron_dir)
                 try:
-                    os.chmod(cron_file, 0o600)
-                except OSError:
-                    pass
-
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(content)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.chmod(temporary_name, 0o600)
+                    os.replace(temporary_name, cron_file)
+                finally:
+                    if os.path.exists(temporary_name):
+                        os.unlink(temporary_name)
 
 def _compose_profile_args(services: list[str]) -> list[str]:
     return ["--profile", "panel"] if "x-ui" in services else []
