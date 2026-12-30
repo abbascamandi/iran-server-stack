@@ -2176,6 +2176,8 @@ class PanelHealthTests(unittest.TestCase):
 
     def test_panel_container_scope_requires_host_network(self):
         roots = operations.required_mount_mapping("x-ui")
+        self.assertEqual(roots[operations.RUNTIME_DIR / "3xui-crontabs"], "/etc/crontabs")
+        self.assertIn(operations.RUNTIME_DIR / "3xui-crontabs", operations.service_roots("x-ui"))
         container = {
             "Config": {
                 "Labels": {
