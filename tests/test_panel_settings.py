@@ -22,9 +22,6 @@ class PanelSettingsTests(unittest.TestCase):
                 value = connection.execute(
                     "SELECT value FROM settings WHERE key = 'subPort'"
                 ).fetchone()[0]
-                listen_ip = connection.execute(
-                    "SELECT value FROM settings WHERE key = 'webListen'"
-                ).fetchone()[0]
                 indexes = {
                     row[1] for row in connection.execute("PRAGMA index_list(settings)")
                 }
