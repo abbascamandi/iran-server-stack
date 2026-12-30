@@ -44,6 +44,7 @@
 - Crontab ریشهٔ Alpine از `runtime/3xui-crontabs/root` به `/etc/crontabs/root` متصل است. Jobهای acme.sh که 3x-ui ثبت می‌کند و Job اختصاصی تمدید IP در همین فایل باقی می‌مانند؛ Recreate کانتینر آن‌ها را پاک نمی‌کند.
 - EntryPoint wrapper مخزن، `crond` را حتی پیش از نصب acme.sh راه‌اندازی می‌کند. بنابراین پس از صدور اولین گواهی، لازم نیست برای شروع Cron کانتینر را دستی دست‌کاری کنی.
 - wrapper همچنین تابع OpenRC مربوط به منوی گواهی IP را در محیط Docker بی‌اثر می‌کند؛ Alpine کانتینر OpenRC ندارد و نباید برای مدیریت Cron از `rc-service` یا `rc-update` استفاده کنی.
+- همان EntryPoint، فرمان reload زمان صدور اولیهٔ گواهی را هم از `systemctl`/`rc-service` به فرمان سیگنال Docker تغییر می‌دهد؛ بنابراین مشکل `Panel reload failed` در مرحلهٔ نصب اولیه نیز پوشش داده می‌شود.
 - تابع زمان‌بندی IP در اسکریپت منوی نسخهٔ قفل‌شدهٔ 3x-ui هنگام شروع کانتینر patch می‌شود تا به‌جای اجرای مستقیم `renew-v1`، همان Job پایدار `/bin/sh /usr/local/sbin/panel-ip-renewal.sh` را ثبت کند؛ در نتیجه Job تکراری یا اجرای مستقیم با reload قدیمی ایجاد نمی‌شود.
 - Job تمدید IP هر ساعت اجرا می‌شود. wrapper پیش از اجرای `renew-v1` مقدار `managed_reload` را به فرمانی که در Docker آزمایش شده تنظیم می‌کند: ارسال HUP به PID 1، مکث کوتاه و سپس USR1. فایل تنظیمات در Volume گواهی قرار دارد و تغییر آن در هر اجرا دوباره اعمال می‌شود.
 - Job عمومی acme.sh نیز باید در Crontab وجود داشته باشد. اگر پس از صدور گواهی این Job را نمی‌بینی، پنل را از مسیر همین checkout یک‌بار restart کن تا EntryPoint، `acme.sh --install-cronjob` را اجرا کند.
