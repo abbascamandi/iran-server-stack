@@ -417,8 +417,11 @@ class ReleaseTests(unittest.TestCase):
     def test_xui_deployment_verifier_requires_host_network_and_all_runtime_mounts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            for relative in ("runtime/3xui", "runtime/acme", "runtime/certs"):
+            for relative in ("runtime/3xui", "runtime/3xui-crontabs", "runtime/acme", "runtime/certs"):
                 (root / relative).mkdir(parents=True)
+            (root / "x-ui").mkdir()
+            (root / "x-ui" / "docker-entrypoint-wrapper.sh").write_text("#!/bin/sh\\n", encoding="utf-8")
+            (root / "x-ui" / "panel-ip-renewal.sh").write_text("#!/bin/sh\\n", encoding="utf-8")
             image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "d" * 64
             container = {
                 "Config": {"Image": image, "Labels": {
@@ -429,8 +432,11 @@ class ReleaseTests(unittest.TestCase):
                 "HostConfig": {"NetworkMode": "host"},
                 "Mounts": [
                     {"Type": "bind", "Source": str(root / "runtime/3xui"), "Destination": "/etc/x-ui"},
+                    {"Type": "bind", "Source": str(root / "runtime/3xui-crontabs"), "Destination": "/etc/crontabs"},
                     {"Type": "bind", "Source": str(root / "runtime/acme"), "Destination": "/root/.acme.sh"},
                     {"Type": "bind", "Source": str(root / "runtime/certs"), "Destination": "/root/cert"},
+                    {"Type": "bind", "Source": str(root / "x-ui" / "docker-entrypoint-wrapper.sh"), "Destination": "/usr/local/bin/iran-stack-entrypoint.sh"},
+                    {"Type": "bind", "Source": str(root / "x-ui" / "panel-ip-renewal.sh"), "Destination": "/usr/local/sbin/panel-ip-renewal.sh"},
                 ],
             }
             inspect = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
