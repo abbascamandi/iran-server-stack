@@ -96,6 +96,16 @@ def main() -> int:
         runtime_dir.mkdir(mode=0o700, parents=True)
         for name in ("3xui-crontabs", "acme", "certs"):
             (runtime_root / name).mkdir(mode=0o700)
+        acme_script = runtime_root / "acme" / "acme.sh"
+        acme_script.write_text(
+            "#!/bin/sh\\n"
+            'if [ "$1" = "--install-cronjob" ]; then\\n'
+            "  (crontab -l 2>/dev/null; printf '%s\\n' "
+            "'59 4,10,16,22 * * * /root/.acme.sh/acme.sh --cron --home /root/.acme.sh > /dev/null') | crontab -\\n"
+            "fi\\n",
+            encoding="utf-8",
+        )
+        acme_script.chmod(0o700)
         cron_file = runtime_root / "3xui-crontabs" / "root"
         cron_file.write_text(stack.PANEL_ROOT_CRONTAB, encoding="utf-8")
         cron_file.chmod(0o600)
@@ -175,9 +185,11 @@ def main() -> int:
             cron_entries = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
             if "/bin/sh /usr/local/sbin/panel-ip-renewal.sh" not in cron_entries:
                 raise RuntimeError("Persistent root crontab omitted the IP certificate renewal job")
+            if "/root/.acme.sh/acme.sh --cron" not in cron_entries:
+                raise RuntimeError("Upstream acme.sh cron registration did not reach the persistent crontab")
             menu_script = run([
                 "docker", "exec", CONTAINER_NAME, "grep", "-F",
-                '[[ "$running_in_docker" == "true" ]] && return 0',
+                "# iran-server-stack Docker OpenRC bypass",
                 "/usr/bin/x-ui",
             ], check=False)
             if not menu_script:
@@ -226,6 +238,8 @@ def main() -> int:
             recreated_cron = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
             if "/bin/sh /usr/local/sbin/panel-ip-renewal.sh" not in recreated_cron:
                 raise RuntimeError("IP renewal job did not survive container recreation")
+            if "/root/.acme.sh/acme.sh --cron" not in recreated_cron:
+                raise RuntimeError("acme.sh renewal job did not survive container recreation")
             recreated_processes = run(["docker", "exec", CONTAINER_NAME, "ps"])
             if "crond" not in recreated_processes:
                 raise RuntimeError("crond did not start automatically after container recreation")
