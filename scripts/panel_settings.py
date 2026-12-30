@@ -74,8 +74,6 @@ def ensure_subscription_port(db_path: Path, port: int) -> bool:
                     "INSERT INTO settings(key, value) VALUES (?, ?)",
                     [
                         ("subPort", expected),
-                        # The admin UI is intentionally SSH-tunnel-only.
-                        ("webListen", "127.0.0.1"),
                     ],
                 )
                 initialized = True
