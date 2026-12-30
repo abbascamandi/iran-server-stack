@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import panel_settings  # noqa: E402
 import operations  # noqa: E402
+import stack  # noqa: E402
 
 CONTAINER_NAME = f"xui-integration-{__import__('os').getpid()}"
 PANEL_CONTAINER_PORT = 20530
