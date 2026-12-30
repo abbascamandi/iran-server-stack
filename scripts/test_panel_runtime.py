@@ -207,6 +207,13 @@ fi
             ], check=False)
             if not renewal_scheduler:
                 raise RuntimeError("Upstream 3x-ui IP renewal scheduler was not redirected through the Docker-safe wrapper")
+            reload_command = run([
+                "docker", "exec", CONTAINER_NAME, "grep", "-F",
+                "# iran-server-stack Docker reload command",
+                "/usr/bin/x-ui",
+            ], check=False)
+            if not reload_command:
+                raise RuntimeError("Initial IP certificate issuance still uses the unsupported systemctl/OpenRC reload command")
 
             run(["docker", "exec", CONTAINER_NAME, "sh", "/usr/local/sbin/panel-ip-renewal.sh"])
             reload_setting = run([
