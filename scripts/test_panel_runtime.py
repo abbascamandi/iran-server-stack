@@ -98,11 +98,11 @@ def main() -> int:
             (runtime_root / name).mkdir(mode=0o700)
         acme_script = runtime_root / "acme" / "acme.sh"
         acme_script.write_text(
-            "#!/bin/sh\\n"
-            'if [ "$1" = "--install-cronjob" ]; then\\n'
-            "  (crontab -l 2>/dev/null; printf '%s\\n' "
-            "'59 4,10,16,22 * * * /root/.acme.sh/acme.sh --cron --home /root/.acme.sh > /dev/null') | crontab -\\n"
-            "fi\\n",
+            """#!/bin/sh
+if [ "$1" = "--install-cronjob" ]; then
+  (crontab -l 2>/dev/null; printf '%s\\n' '59 4,10,16,22 * * * /root/.acme.sh/acme.sh --cron --home /root/.acme.sh > /dev/null') | crontab -
+fi
+""",
             encoding="utf-8",
         )
         acme_script.chmod(0o700)
