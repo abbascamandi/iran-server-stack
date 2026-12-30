@@ -21,6 +21,15 @@ ENV_FILE = ROOT / ".env"
 ENV_EXAMPLE = ROOT / ".env.example"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 SECRET_KEY_RE = re.compile(r"(PASS|PASSWORD|TOKEN|SECRET|PRIVATE|CREDENTIAL|API_KEY)", re.I)
+PANEL_ROOT_CRONTAB = """# do daily/weekly/monthly maintenance
+# min   hour    day     month   weekday command
+*/15    *       *       *       *       run-parts /etc/periodic/15min
+0       *       *       *       *       run-parts /etc/periodic/hourly
+0       2       *       *       *       run-parts /etc/periodic/daily
+0       3       *       *       6       run-parts /etc/periodic/weekly
+0       5       1       *       *       run-parts /etc/periodic/monthly
+19 * * * * /usr/local/sbin/panel-ip-renewal.sh # x-ui managed IP certificate
+"""
 
 
 class StackError(Exception):
@@ -145,8 +154,12 @@ def compose_document() -> dict[str, Any]:
             "XUI_INIT_WEB_BASE_PATH": "${XUI_INIT_WEB_BASE_PATH:?Set XUI_INIT_WEB_BASE_PATH in .env}",
             "XUI_PORT": "${XUI_PORT:-20530}"
         },
+        "entrypoint": ["/bin/sh", "/usr/local/bin/iran-stack-entrypoint.sh"],
         "volumes": [
+            "./x-ui/docker-entrypoint-wrapper.sh:/usr/local/bin/iran-stack-entrypoint.sh:ro",
+            "./x-ui/panel-ip-renewal.sh:/usr/local/sbin/panel-ip-renewal.sh:ro",
             "./runtime/3xui:/etc/x-ui",
+            "./runtime/3xui-crontabs:/etc/crontabs",
             "./runtime/acme:/root/.acme.sh",
             "./runtime/certs:/root/cert"
         ],
@@ -267,10 +280,28 @@ def _prepare_runtime_for_services(services: list[str]) -> None:
                 mode=0o700, parents=True, exist_ok=True
             )
         elif service == "x-ui":
-            for name in ("3xui", "acme", "certs", "env"):
+            for name in ("3xui", "3xui-crontabs", "acme", "certs", "env"):
                 (ROOT / "runtime" / name).mkdir(
                     mode=0o700, parents=True, exist_ok=True
                 )
+            cron_file = ROOT / "runtime" / "3xui-crontabs" / "root"
+            if cron_file.is_symlink():
+                raise StackError("Refusing to use a symlink as the persistent 3x-ui root crontab")
+            if cron_file.exists():
+                try:
+                    content = cron_file.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise StackError(f"Cannot read persistent 3x-ui crontab: {exc}") from exc
+            else:
+                content = PANEL_ROOT_CRONTAB
+            renewal_job = "/usr/local/sbin/panel-ip-renewal.sh"
+            if renewal_job not in content:
+                content = content.rstrip() + f"\n19 * * * * {renewal_job} # x-ui managed IP certificate\n"
+            try:
+                cron_file.write_text(content, encoding="utf-8")
+                os.chmod(cron_file, 0o600)
+            except OSError as exc:
+                raise StackError(f"Cannot prepare persistent 3x-ui crontab: {exc}") from exc
 
 
 def _compose_profile_args(services: list[str]) -> list[str]:
