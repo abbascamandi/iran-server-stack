@@ -146,6 +146,10 @@ class StackTests(unittest.TestCase):
             with patch.object(stack, "ROOT", root):
                 stack._prepare_runtime_for_services(["x-ui"])
             self.assertTrue((root / "runtime/3xui-crontabs").is_dir())
+            cron_file = root / "runtime/3xui-crontabs/root"
+            self.assertTrue(cron_file.is_file())
+            self.assertIn("run-parts /etc/periodic/hourly", cron_file.read_text(encoding="utf-8"))
+            self.assertEqual(cron_file.stat().st_mode & 0o777, 0o600)
             self.assertTrue((root / "runtime/3xui").is_dir())
             self.assertFalse((root / "runtime/aether").exists())
 
