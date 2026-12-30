@@ -198,6 +198,13 @@ fi
             ], check=False)
             if not menu_script:
                 raise RuntimeError("Docker startup did not guard the upstream OpenRC cron helper")
+            renewal_scheduler = run([
+                "docker", "exec", CONTAINER_NAME, "grep", "-F",
+                '# iran-server-stack Docker renewal wrapper',
+                "/usr/bin/x-ui",
+            ], check=False)
+            if not renewal_scheduler:
+                raise RuntimeError("Upstream 3x-ui IP renewal scheduler was not redirected through the Docker-safe wrapper")
 
             run(["docker", "exec", CONTAINER_NAME, "sh", "/usr/local/sbin/panel-ip-renewal.sh"])
             reload_setting = run([
