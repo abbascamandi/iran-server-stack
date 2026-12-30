@@ -218,7 +218,7 @@ def plan_text(rules: list[Rule]) -> str:
         "  default outgoing: allow",
         "  default routed: deny",
         "  IPv4 and IPv6: enabled",
-        "  existing unrelated rules: preserved only if absent; unowned rules cause a safe refusal",
+        "  existing unowned UFW rules: cause a safe refusal; no reset or deletion is attempted",
         "Allow rules:",
     ]
     lines.extend(f"  - TCP/{r.port}: {r.purpose}" if r.protocol == "tcp" else f"  - UDP/{r.port}: {r.purpose}" for r in rules)
