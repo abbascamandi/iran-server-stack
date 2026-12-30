@@ -141,7 +141,7 @@ class StackTests(unittest.TestCase):
                 self.assertEqual(second.count("/usr/local/sbin/panel-ip-renewal.sh"), 1)
                 self.assertIn("acme-renew", second)
 
-    def test_up_starts_only_selected_aether_instance):
+    def test_up_starts_only_selected_aether_instance(self):
         from types import SimpleNamespace
         from unittest.mock import patch
         import tempfile
