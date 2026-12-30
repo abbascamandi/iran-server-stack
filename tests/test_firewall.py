@@ -39,7 +39,7 @@ class FirewallParsingTests(unittest.TestCase):
     def test_rejects_duplicate_environment_settings(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / ".env"
-            path.write_text("XUI_PORT=20530\\nXUI_PORT=20531\\n")
+            path.write_text("XUI_PORT=20530\nXUI_PORT=20531\n")
             with self.assertRaisesRegex(firewall.FirewallError, "Duplicate setting"):
                 firewall.read_env(path)
 
@@ -124,12 +124,14 @@ class FirewallApplyTests(unittest.TestCase):
             return completed(command)
 
         firewall.apply_plan([firewall.Rule(2222, "tcp", "SSH"), firewall.Rule(20530, "tcp", "3x-ui-management")], runner)
-        self.assertEqual(calls[:2], [
+        self.assertEqual(calls[:4], [
+            ["ufw", "status", "verbose"],
+            ["ufw", "show", "added"],
             ["ufw", "default", "deny", "incoming"],
             ["ufw", "default", "allow", "outgoing"],
         ])
-        self.assertEqual(calls[2], ["ufw", "allow", "2222/tcp", "comment", "iran-server-stack: SSH"])
-        self.assertEqual(calls[3], ["ufw", "allow", "20530/tcp", "comment", "iran-server-stack: 3x-ui-management"])
+        self.assertEqual(calls[4], ["ufw", "allow", "2222/tcp", "comment", "iran-server-stack: SSH"])
+        self.assertEqual(calls[5], ["ufw", "allow", "20530/tcp", "comment", "iran-server-stack: 3x-ui-management"])
         self.assertEqual(calls[-1], ["ufw", "--force", "enable"])
 
     def test_active_firewall_is_not_reset(self):
