@@ -17,8 +17,8 @@ fi
 
 if grep -Fq 'ip_ssl_enable_openrc_cron() {' "$menu_script"; then
     if ! grep -Fq '# iran-server-stack Docker OpenRC bypass' "$menu_script"; then
-        sed -i '/^ip_ssl_enable_openrc_cron() {/a\\
-    # iran-server-stack Docker OpenRC bypass\\
+        sed -i '/^ip_ssl_enable_openrc_cron() {/a\
+    # iran-server-stack Docker OpenRC bypass\
     [[ "${IRAN_SERVER_STACK_DOCKER:-}" == "1" ]] && return 0' "$menu_script"
     fi
 elif ! grep -Fq '# iran-server-stack Docker OpenRC bypass' "$menu_script"; then
