@@ -2192,7 +2192,11 @@ class PanelHealthTests(unittest.TestCase):
             "Mounts": [
                 {"Type": "bind", "Source": str(source), "Destination": destination}
                 for source, destination in roots.items()
-            ],
+            ] + [{
+                "Type": "bind",
+                "Source": str(operations.ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"),
+                "Destination": "/usr/local/bin/iran-stack-3xui-entrypoint.sh",
+            }],
             "HostConfig": {"NetworkMode": "bridge"},
         }
         with self.assertRaises(operations.OperationsError):
