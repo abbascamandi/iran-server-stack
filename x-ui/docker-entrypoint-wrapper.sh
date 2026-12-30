@@ -10,6 +10,10 @@ if [ ! -x "$upstream_entrypoint" ]; then
     echo "ERROR: expected 3x-ui Docker entrypoint was not found: $upstream_entrypoint" >&2
     exit 1
 fi
+upstream_entrypoint="$(readlink -f "$upstream_entrypoint")"
+if [ -f "$menu_script" ]; then
+    menu_script="$(readlink -f "$menu_script")"
+fi
 
 # The pinned 3x-ui menu tries to manage cron through OpenRC on Alpine even
 # inside Docker, where OpenRC is absent. Skip only that host-service branch.
