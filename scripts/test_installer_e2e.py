@@ -20,6 +20,21 @@ def run(command: list[str], *, cwd: Path | None = None, input_text: str | None =
         raise RuntimeError(f"Command failed ({result.returncode}): {' '.join(command[:4])}\n{result.stdout[-8000:]}")
     return result
 
+def safe_panel_diagnostics(container_name: str) -> str:
+    state = run([
+        "docker", "inspect", "--format",
+        "{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}",
+        container_name,
+    ], check=False, timeout=20)
+    logs = run(["docker", "logs", "--tail", "60", container_name], check=False, timeout=20)
+    safe_lines = []
+    for line in logs.stdout.splitlines():
+        if re.search(r"(?i)(password|token|secret|credential|uuid|web.?base.?path|private.?key|sub.?id)", line):
+            safe_lines.append("[redacted sensitive log line]")
+        else:
+            safe_lines.append(line[:400])
+    return "Container state: " + (state.stdout or state.stderr) + "\nSanitized logs:\n" + "\n".join(safe_lines[-40:])
+
 def read_sub_port(database: Path) -> str | None:
     if not database.is_file():
         return None
@@ -71,7 +86,11 @@ def main() -> int:
             install = run([sys.executable, str(checkout / "scripts" / "installer.py"), "--modules", "panel"],
                 cwd=checkout, input_text="DEPLOY panel\n", timeout=600, check=False)
             if install.returncode != 0:
-                raise RuntimeError(f"installer.py exited with {install.returncode}:\n{install.stdout[-10000:]}")
+                details = safe_panel_diagnostics("x-ui-panel")
+                raise RuntimeError(
+                    f"installer.py exited with {install.returncode}:\n"
+                    f"{install.stdout[-10000:]}\n{details}"
+                )
             if not private_env.is_file():
                 raise RuntimeError("Installer did not create the private .env file")
             if private_env.stat().st_mode & 0o777 != 0o600:
@@ -86,7 +105,10 @@ def main() -> int:
                 raise RuntimeError("Installer did not persist subPort before panel startup")
             inspected = json.loads(run(["docker", "inspect", "x-ui-panel"], timeout=30).stdout)[0]
             if not (inspected.get("State") or {}).get("Running"):
-                raise RuntimeError("Installer returned successfully but x-ui-panel is not running")
+                raise RuntimeError(
+                    "Installer returned successfully but x-ui-panel is not running\n"
+                    + safe_panel_diagnostics("x-ui-panel")
+                )
             sys.path.insert(0, str(checkout / "scripts"))
             import operations
             operations.RUNTIME_DIR = checkout / "runtime"

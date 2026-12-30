@@ -202,6 +202,9 @@ def verify_xui_deployed(candidate_image: str) -> None:
     labels = (container.get("Config") or {}).get("Labels") or {}
     if labels.get("com.docker.compose.project") != "iran-server-stack" or labels.get("com.docker.compose.service") != "x-ui":
         raise ReleaseError("x-ui-panel is not owned by this iran-server-stack Compose project")
+    working_dir = labels.get("com.docker.compose.project.working_dir")
+    if working_dir and os.path.realpath(working_dir) != os.path.realpath(ROOT):
+        raise ReleaseError("x-ui-panel was created by a different checkout path")
     if (container.get("Config") or {}).get("Image") != candidate_image:
         raise ReleaseError("x-ui-panel is not running the candidate image")
     if not (container.get("State") or {}).get("Running"):
@@ -210,8 +213,10 @@ def verify_xui_deployed(candidate_image: str) -> None:
         raise ReleaseError("x-ui-panel is not using the expected host network")
     expected_mounts = {
         (os.path.realpath(ROOT / "runtime" / "3xui"), "/etc/x-ui"),
+        (os.path.realpath(ROOT / "runtime" / "3xui-crontabs"), "/etc/crontabs"),
         (os.path.realpath(ROOT / "runtime" / "acme"), "/root/.acme.sh"),
         (os.path.realpath(ROOT / "runtime" / "certs"), "/root/cert"),
+        (os.path.realpath(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"), "/usr/local/bin/iran-stack-3xui-entrypoint.sh"),
     }
     actual_mounts = {
         (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))

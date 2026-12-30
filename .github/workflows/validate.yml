@@ -17,6 +17,8 @@ jobs:
           python-version: '3.12'
       - name: Validate prerequisite bootstrap shell syntax
         run: bash -n bootstrap/install-prerequisites.sh
+      - name: Validate Docker panel entrypoint shell syntax
+        run: sh -n x-ui/docker-entrypoint-wrapper.sh
       - name: Unit tests
         run: python -m unittest discover -s tests -v
       - name: Render Compose

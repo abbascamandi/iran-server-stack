@@ -11,10 +11,10 @@
     },
     "x-ui": {
       "repository": "ghcr.io/mhsanaei/3x-ui",
-      "version": "v3.13.0",
-      "digest": "sha256:d67f2c5eaf7e7fb137541cb747ff4879393558dc48c8d8746d085ea151c052b2",
-      "image": "ghcr.io/mhsanaei/3x-ui@sha256:d67f2c5eaf7e7fb137541cb747ff4879393558dc48c8d8746d085ea151c052b2",
-      "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.0"
+      "version": "v3.13.5",
+      "digest": "sha256:aff6305dcc8531dbb0dd2b54f45613f0555c5dcc70f803d91a7fad778f235702",
+      "image": "ghcr.io/mhsanaei/3x-ui@sha256:aff6305dcc8531dbb0dd2b54f45613f0555c5dcc70f803d91a7fad778f235702",
+      "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.5"
     }
   }
 }

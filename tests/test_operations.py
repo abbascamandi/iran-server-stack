@@ -170,6 +170,7 @@ class OperationsTests(unittest.TestCase):
             runtime = root / "runtime"
             content = {
                 runtime / "3xui" / "db.sqlite": "database-state",
+                runtime / "3xui-crontabs" / "root": "cron-state",
                 runtime / "acme" / "account.conf": "acme-state",
                 runtime / "certs" / "panel.crt": "certificate-state",
             }
@@ -178,7 +179,8 @@ class OperationsTests(unittest.TestCase):
                 path.write_text(value, encoding="utf-8")
             with patch.object(operations, "ROOT", root), \
                  patch.object(operations, "RUNTIME_DIR", runtime), \
-                 patch.object(operations, "BACKUP_DIR", root / "backups"):
+                 patch.object(operations, "BACKUP_DIR", root / "backups"), \
+                 patch.object(operations.stack, "_read_existing_panel_crontab", return_value=None):
                 metadata = operations.create_snapshot(
                     "x-ui",
                     "ghcr.io/mhsanaei/3x-ui@sha256:" + "f" * 64,
@@ -1905,10 +1907,11 @@ class PanelHealthTests(unittest.TestCase):
             root = Path(temp_dir)
             runtime = root / "runtime"
             (runtime / "aether" / "h2").mkdir(parents=True)
-            for relative in ("3xui", "acme", "certs"):
+            for relative in ("3xui", "3xui-crontabs", "acme", "certs"):
                 (runtime / relative).mkdir(parents=True)
             (runtime / "aether" / "h2" / "sentinel.txt").write_text("aether-state", encoding="utf-8")
             (runtime / "3xui" / "sentinel.txt").write_text("panel-state", encoding="utf-8")
+            (runtime / "3xui-crontabs" / "root").write_text("cron-state", encoding="utf-8")
             (runtime / "acme" / "sentinel.txt").write_text("acme-state", encoding="utf-8")
             (runtime / "certs" / "sentinel.txt").write_text("certificate-state", encoding="utf-8")
             backup_dir = root / "backups"
@@ -1929,7 +1932,8 @@ class PanelHealthTests(unittest.TestCase):
             with patch.object(operations, "ROOT", root), \
                  patch.object(operations, "RUNTIME_DIR", runtime), \
                  patch.object(operations, "BACKUP_DIR", backup_dir), \
-                 patch.object(operations, "require_backup_space", return_value=1):
+                 patch.object(operations, "require_backup_space", return_value=1), \
+                 patch.object(operations.stack, "_read_existing_panel_crontab", return_value=None):
                 old_aether = create_backup(
                     "aether-h2", "manual-backup", "2026-12-20T00:00:00+00:00"
                 )
@@ -2174,8 +2178,27 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(existing.read_text(encoding="utf-8"), "keep-me")
 
 
+    def test_panel_container_scope_accepts_verified_legacy_mounts_for_migration(self):
+        roots = operations.required_mount_mapping("x-ui")
+        legacy_mounts = [
+            {"Type": "bind", "Source": str(source), "Destination": destination}
+            for source, destination in roots.items()
+            if destination != "/etc/crontabs"
+        ]
+        container = {
+            "Config": {"Labels": {
+                "com.docker.compose.project": operations.PROJECT_NAME,
+                "com.docker.compose.service": "x-ui",
+            }},
+            "Mounts": legacy_mounts,
+            "HostConfig": {"NetworkMode": "host"},
+        }
+        operations.validate_container_scope("x-ui", container)
+
     def test_panel_container_scope_requires_host_network(self):
         roots = operations.required_mount_mapping("x-ui")
+        self.assertEqual(roots[operations.RUNTIME_DIR / "3xui-crontabs"], "/etc/crontabs")
+        self.assertIn(operations.RUNTIME_DIR / "3xui-crontabs", operations.service_roots("x-ui"))
         container = {
             "Config": {
                 "Labels": {
@@ -2186,7 +2209,11 @@ class PanelHealthTests(unittest.TestCase):
             "Mounts": [
                 {"Type": "bind", "Source": str(source), "Destination": destination}
                 for source, destination in roots.items()
-            ],
+            ] + [{
+                "Type": "bind",
+                "Source": str(operations.ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"),
+                "Destination": "/usr/local/bin/iran-stack-3xui-entrypoint.sh",
+            }],
             "HostConfig": {"NetworkMode": "bridge"},
         }
         with self.assertRaises(operations.OperationsError):
@@ -2205,11 +2232,12 @@ class PanelHealthTests(unittest.TestCase):
         backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
         with patch.object(operations.stack, "render"), \
              patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
-             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.5")), \
              patch.object(operations, "inspect_container", return_value=container), \
              patch.object(operations, "_verify_started_xui") as health, \
              patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
              patch.object(operations, "confirm"), \
+             patch.object(operations.stack, "_prepare_runtime_for_services"), \
              patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
              patch.object(operations, "run_compose") as compose, \
              patch.object(operations, "create_snapshot", return_value=backup) as snapshot, \
@@ -2223,7 +2251,37 @@ class PanelHealthTests(unittest.TestCase):
         self.assertEqual(compose.call_args_list[0].args[1][:2], ["pull", "x-ui"])
         self.assertEqual(compose.call_args_list[1].args[1][:2], ["stop", "x-ui"])
         self.assertEqual(compose.call_args_list[2].args[1][-1], "x-ui")
-        self.assertEqual(metadata.call_args.args[1]["updated_version"], "v3.13.0")
+        self.assertEqual(metadata.call_args.args[1]["updated_version"], "v3.13.5")
+
+    def test_update_xui_reconciles_legacy_mounts_when_image_already_matches_lock(self):
+        previous = {
+            "repository": "ghcr.io/mhsanaei/3x-ui",
+            "version": "v3.13.5",
+            "digest": "sha256:" + "b" * 64,
+            "image": "ghcr.io/mhsanaei/3x-ui@sha256:" + "b" * 64,
+            "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.5",
+        }
+        container = {"Config": {"Image": previous["image"]}, "State": {"Running": True}, "Mounts": []}
+        backup = {"backup_id": "20261230T120000Z-x-ui-1234abcd"}
+        with (
+            patch.object(operations.stack, "render"),
+            patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}),
+            patch.object(operations, "candidate_image", return_value=(previous["image"], "v3.13.5")),
+            patch.object(operations, "inspect_container", return_value=container),
+            patch.object(operations, "_verify_started_xui"),
+            patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")),
+            patch.object(operations, "confirm"),
+            patch.object(operations.stack, "_prepare_runtime_for_services") as prepare,
+            patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))),
+            patch.object(operations, "run_compose") as compose,
+            patch.object(operations, "create_snapshot", return_value=backup) as snapshot,
+            patch.object(operations, "write_metadata"),
+            patch.object(operations, "BACKUP_DIR", Path("/tmp/backup-fixture")),
+        ):
+            self.assertEqual(operations.cmd_update_xui(SimpleNamespace(yes=True)), 0)
+        prepare.assert_called_once_with(["x-ui"], root=operations.ROOT)
+        snapshot.assert_called_once_with("x-ui", previous["image"], "pre-update")
+        self.assertEqual(compose.call_count, 3)
 
     def test_update_xui_health_failure_invokes_automatic_rollback(self):
         previous = {
@@ -2238,11 +2296,12 @@ class PanelHealthTests(unittest.TestCase):
         backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
         with patch.object(operations.stack, "render"), \
              patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
-             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.5")), \
              patch.object(operations, "inspect_container", return_value=container), \
              patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
              patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
              patch.object(operations, "confirm"), \
+             patch.object(operations.stack, "_prepare_runtime_for_services"), \
              patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
              patch.object(operations, "run_compose"), \
              patch.object(operations, "create_snapshot", return_value=backup), \
@@ -2269,11 +2328,12 @@ class PanelHealthTests(unittest.TestCase):
         backup = {"backup_id": "20261225T120000Z-x-ui-1234abcd"}
         with patch.object(operations.stack, "render"), \
              patch.object(operations.stack, "load_lock", return_value={"components": {"x-ui": previous}}), \
-             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.0")), \
+             patch.object(operations, "candidate_image", return_value=(candidate, "v3.13.5")), \
              patch.object(operations, "inspect_container", return_value=container), \
              patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
              patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
              patch.object(operations, "confirm"), \
+             patch.object(operations.stack, "_prepare_runtime_for_services"), \
              patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
              patch.object(operations, "run_compose"), \
              patch.object(operations, "create_snapshot", return_value=backup), \

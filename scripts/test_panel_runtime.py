@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import secrets
 import socket
 import sqlite3
@@ -82,6 +83,44 @@ def check_panel_http(port: int, base_path: str, deadline: float) -> bool:
     return False
 
 
+def safe_container_diagnostics() -> str:
+    state = run([
+        "docker", "inspect", "--format",
+        "{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}",
+        CONTAINER_NAME,
+    ], check=False)
+    logs = run(["docker", "logs", "--tail", "60", CONTAINER_NAME], check=False)
+    safe_lines = []
+    for line in logs.splitlines():
+        if re.search(r"(?i)(password|token|secret|credential|uuid|web.?base.?path|private.?key|sub.?id)", line):
+            safe_lines.append("[redacted sensitive log line]")
+        else:
+            safe_lines.append(line[:400])
+    return "Container state: " + (state or "unavailable") + "\nSanitized logs:\n" + "\n".join(safe_lines[-40:])
+
+
+def start_panel_container(image: str, runtime_root: Path, base_path: str) -> None:
+    run([
+        "docker", "run", "--detach",
+        "--name", CONTAINER_NAME,
+        "--label", "com.docker.compose.project=iran-server-stack",
+        "--label", "com.docker.compose.service=x-ui",
+        "--network", "host",
+        "--volume", f"{runtime_root / '3xui'}:/etc/x-ui",
+        "--volume", f"{runtime_root / '3xui-crontabs'}:/etc/crontabs",
+        "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
+        "--volume", f"{runtime_root / 'certs'}:/root/cert",
+        "--volume", f"{ROOT / 'x-ui' / 'docker-entrypoint-wrapper.sh'}:/usr/local/bin/iran-stack-3xui-entrypoint.sh:ro",
+        "--env", "IRAN_SERVER_STACK_DOCKER=1",
+        "--env", f"XUI_INIT_WEB_BASE_PATH={base_path}",
+        "--env", f"XUI_PORT={PANEL_CONTAINER_PORT}",
+        "--env", "TZ=UTC",
+        "--env", "XUI_ENABLE_FAIL2BAN=false",
+        "--entrypoint", "/bin/sh",
+        image, "/usr/local/bin/iran-stack-3xui-entrypoint.sh",
+    ], timeout=60)
+
+
 def main() -> int:
     lock = json.loads((ROOT / "versions.lock.json").read_text(encoding="utf-8"))
     image = lock["components"]["x-ui"]["image"]
@@ -94,7 +133,7 @@ def main() -> int:
         runtime_root = Path(temp) / "runtime"
         runtime_dir = runtime_root / "3xui"
         runtime_dir.mkdir(mode=0o700, parents=True)
-        for name in ("acme", "certs"):
+        for name in ("3xui-crontabs", "acme", "certs"):
             (runtime_root / name).mkdir(mode=0o700)
         db_path = runtime_dir / "x-ui.db"
 
@@ -105,21 +144,7 @@ def main() -> int:
             raise RuntimeError("Installer did not persist the expected subPort value")
 
         base_path = secrets.token_urlsafe(36)
-        run([
-            "docker", "run", "--detach",
-            "--name", CONTAINER_NAME,
-            "--label", "com.docker.compose.project=iran-server-stack",
-            "--label", "com.docker.compose.service=x-ui",
-            "--network", "host",
-            "--volume", f"{runtime_dir}:/etc/x-ui",
-            "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
-            "--volume", f"{runtime_root / 'certs'}:/root/cert",
-            "--env", f"XUI_INIT_WEB_BASE_PATH={base_path}",
-            "--env", f"XUI_PORT={PANEL_CONTAINER_PORT}",
-            "--env", "TZ=UTC",
-            "--env", "XUI_ENABLE_FAIL2BAN=false",
-            image,
-        ])
+        start_panel_container(image, runtime_root, base_path)
 
         try:
             panel_host_port = PANEL_CONTAINER_PORT
@@ -132,7 +157,10 @@ def main() -> int:
                     CONTAINER_NAME,
                 ])
                 if state != "true":
-                    raise RuntimeError("Pinned 3x-ui container exited during startup")
+                    raise RuntimeError(
+                        "Pinned 3x-ui container exited during startup\n"
+                        + safe_container_diagnostics()
+                    )
                 if read_subscription_port(db_path) == str(SUB_CONTAINER_PORT):
                     if wait_for_tcp(sub_host_port, min(deadline, time.monotonic() + 3)):
                         break
@@ -151,6 +179,11 @@ def main() -> int:
             if read_subscription_port(db_path) != str(SUB_CONTAINER_PORT):
                 raise RuntimeError("subPort changed after both listeners became ready")
 
+            run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                'grep -Fq "# iran-server-stack Docker OpenRC bypass" /usr/bin/x-ui && grep -Fq \'local reloadCmd="kill -HUP 1; sleep 1; kill -USR1 1"\' /usr/bin/x-ui && grep -Fq \'if [[ -f "$state/current/reload-pending" ]]; then ip_ssl_reload "$state/current" "$managed_reload"; fi\' /usr/bin/x-ui && grep -Fq \'rm -f -- "$gen/reload-pending"\' /usr/bin/x-ui',
+            ])
+
             operations.RUNTIME_DIR = runtime_root
             inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
             operations.validate_container_scope("x-ui", inspected, require_host_network=True)
@@ -165,7 +198,49 @@ def main() -> int:
             if health_status != "HEALTHY":
                 raise RuntimeError(f"operations.py panel health check returned {health_status}: {health_detail}")
 
-            print("PASS: pinned 3x-ui image started with the installer-prepared database.")
+            cron_line = "19 * * * * '/root/cert/ip/.xui-ip-ssl/renew-v1' # x-ui managed IP certificate"
+            run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                '(crontab -l 2>/dev/null || true; echo "' + cron_line + '") | crontab -',
+            ])
+            cron_output = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
+            if cron_line not in cron_output:
+                raise RuntimeError("BusyBox crontab did not write the IP renewal job to the mounted spool")
+            cron_process = run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                'ps | grep -q "[c]rond" && echo running',
+            ], check=False)
+            if cron_process != "running":
+                raise RuntimeError("Docker entrypoint did not start crond")
+
+            run(["docker", "rm", "--force", CONTAINER_NAME], timeout=30)
+            start_panel_container(image, runtime_root, base_path)
+            if not wait_for_tcp(PANEL_CONTAINER_PORT, time.monotonic() + STARTUP_TIMEOUT):
+                raise RuntimeError(
+                    "Panel listener did not recover after container recreation\n"
+                    + safe_container_diagnostics()
+                )
+            if not wait_for_tcp(SUB_CONTAINER_PORT, time.monotonic() + STARTUP_TIMEOUT):
+                raise RuntimeError("Subscription listener did not recover after container recreation")
+            cron_after_recreate = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
+            if cron_line not in cron_after_recreate:
+                raise RuntimeError("IP renewal job did not survive container recreation")
+            cron_process = run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                'ps | grep -q "[c]rond" && echo running',
+            ], check=False)
+            if cron_process != "running":
+                raise RuntimeError("crond did not restart after container recreation")
+            if read_subscription_port(db_path) != str(SUB_CONTAINER_PORT):
+                raise RuntimeError("subPort changed after container recreation")
+            if not check_panel_http(PANEL_CONTAINER_PORT, base_path, time.monotonic() + 20):
+                raise RuntimeError("Private panel HTTP route did not recover after recreation")
+            inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
+            operations.validate_container_scope("x-ui", inspected, require_host_network=True)
+
+            print("PASS: pinned 3x-ui image started through the Docker entrypoint wrapper.")
+            print("PASS: BusyBox crontab writes survive a real container recreation.")
+            print("PASS: crond is active before and after recreation.")
             print("PASS: subPort remained 18443 after application startup/migration.")
             print("PASS: operations.py verified container scope, both TCP listeners, read-only subPort, and private panel HTTP route.")
             return 0

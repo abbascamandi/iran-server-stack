@@ -395,9 +395,9 @@ class ReleaseTests(unittest.TestCase):
                          "image": repository + "@sha256:" + "a" * 64},
             }}
             candidate = {"components": {"x-ui": {
-                "repository": repository, "version": "v3.13.0", "digest": digest,
+                "repository": repository, "version": "v3.13.5", "digest": digest,
                 "image": repository + "@" + digest,
-                "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.0",
+                "release_url": "https://github.com/MHSanaei/3x-ui/releases/tag/v3.13.5",
             }}}
             lock_path.write_text(json.dumps(lock), encoding="utf-8")
             candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
@@ -411,13 +411,13 @@ class ReleaseTests(unittest.TestCase):
                 releases.promote_candidate("x-ui")
             verify.assert_called_once_with(repository + "@" + digest)
             result = json.loads(lock_path.read_text(encoding="utf-8"))
-            self.assertEqual(result["components"]["x-ui"]["version"], "v3.13.0")
+            self.assertEqual(result["components"]["x-ui"]["version"], "v3.13.5")
             self.assertEqual(result["components"]["aether"], old_aether)
 
     def test_xui_deployment_verifier_requires_host_network_and_all_runtime_mounts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            for relative in ("runtime/3xui", "runtime/acme", "runtime/certs"):
+            for relative in ("runtime/3xui", "runtime/3xui-crontabs", "runtime/acme", "runtime/certs"):
                 (root / relative).mkdir(parents=True)
             image = "ghcr.io/mhsanaei/3x-ui@sha256:" + "d" * 64
             container = {
@@ -429,8 +429,10 @@ class ReleaseTests(unittest.TestCase):
                 "HostConfig": {"NetworkMode": "host"},
                 "Mounts": [
                     {"Type": "bind", "Source": str(root / "runtime/3xui"), "Destination": "/etc/x-ui"},
+                    {"Type": "bind", "Source": str(root / "runtime/3xui-crontabs"), "Destination": "/etc/crontabs"},
                     {"Type": "bind", "Source": str(root / "runtime/acme"), "Destination": "/root/.acme.sh"},
                     {"Type": "bind", "Source": str(root / "runtime/certs"), "Destination": "/root/cert"},
+                    {"Type": "bind", "Source": str(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"), "Destination": "/usr/local/bin/iran-stack-3xui-entrypoint.sh"},
                 ],
             }
             inspect = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
