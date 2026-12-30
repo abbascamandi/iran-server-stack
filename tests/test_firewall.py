@@ -86,7 +86,12 @@ class FirewallApplyTests(unittest.TestCase):
 
     def test_rejects_unowned_existing_rules(self):
         with self.assertRaisesRegex(firewall.FirewallError, "not owned by this project"):
-            firewall.validate_existing_rules(["ufw allow 22/tcp"])
+            firewall.validate_existing_rules(["ufw allow 22/tcp"], [firewall.Rule(22, "tcp", "SSH")])
+
+    def test_rejects_stale_project_managed_rules(self):
+        stale = "ufw allow 2222/tcp comment 'iran-server-stack: SSH'"
+        with self.assertRaisesRegex(firewall.FirewallError, "stale"):
+            firewall.validate_existing_rules([stale], [firewall.Rule(22, "tcp", "SSH")])
 
     def test_rejects_active_firewall_with_permissive_defaults(self):
         status = "Status: active\nLogging: on\nDefault: allow (incoming), allow (outgoing), disabled (routed)\n"
