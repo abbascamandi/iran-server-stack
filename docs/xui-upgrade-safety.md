@@ -74,6 +74,14 @@ recreating the production container, outbound access to the configured
 geodata source(s) must be available; otherwise the files must be supplied
 through a separately verified, persistent asset path.
 
+## v3.13.5 Docker/Alpine IP certificate behavior
+
+The v3.13.5 panel script still attempts to enable cron through OpenRC for Alpine. That path is unavailable in the official Docker container, so the repository's version-guarded entrypoint wrapper bypasses only that host-service branch, starts BusyBox `crond`, and changes the saved IP-certificate reload command to the container's verified PID-1 signal sequence. The wrapper refuses startup if the expected upstream hooks are missing or changed.
+
+The root crontab is persisted at `runtime/3xui-crontabs:/etc/crontabs`. Before the first recreate of an existing installation, the stack imports `/etc/crontabs/root` from the old container only after validating its Compose ownership, checkout path, network mode, and exact legacy bind mounts. Backup/Restore now includes this directory.
+
+The panel runtime CI test uses the digest-locked image and the actual wrapper. It checks that the OpenRC bypass and Docker reload hooks are installed, that upstream `reload-pending` retry logic remains present, that BusyBox `crontab -` writes the IP renewal line to the mounted spool, and that the line plus `crond` survive container recreation. This is not a real ACME renewal test: actual renewal and TLS reload on both listeners remain pending until the normal ACME renewal window.
+
 ## v3.13.5 subscription output and client data path
 
 The separate `panel-subscription-output-compatibility` CI job exercises the
