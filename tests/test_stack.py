@@ -131,7 +131,7 @@ class StackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             args = SimpleNamespace(targets=["h2"], all=False, panel=False)
-            with patch.object(stack, "ROOT", root), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose", return_value=0) as run:
+            with patch.object(stack, "ROOT", root), patch.object(stack, "_read_existing_panel_crontab", return_value=None), patch.object(stack, "check_env_for_deploy"), patch.object(stack, "render"), patch.object(stack, "run_compose", return_value=0) as run:
                 self.assertEqual(stack.cmd_up(args), 0)
             self.assertEqual(run.call_args.args[0], ["up", "-d", "--no-deps", "aether-h2"])
             self.assertTrue((root / "runtime/aether/h2").is_dir())
