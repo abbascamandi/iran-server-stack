@@ -208,7 +208,7 @@ def main() -> int:
                 raise RuntimeError("BusyBox crontab did not write the fixture job to the mounted spool")
             cron_process = run([
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
-                'ps | grep -q "[c]rond" && echo running && echo running',
+                'ps | grep -q "[c]rond" && echo running',
             ], check=False)
             if cron_process != "running":
                 raise RuntimeError("Docker entrypoint did not start crond")
