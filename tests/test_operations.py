@@ -1868,7 +1868,6 @@ class PanelHealthTests(unittest.TestCase):
     def test_panel_health_is_degraded_when_http_endpoint_fails(self):
         with patch.object(operations, "tcp_listener_open", return_value=True), \
              patch.object(operations, "_panel_database_subscription_port", return_value="18443"), \
-             patch.object(operations, "_panel_database_listen_ip", return_value="127.0.0.1"), \
              patch.object(operations, "_panel_http_reachable", return_value=False):
             status, _ = operations.panel_application_health(
                 2053, 18443, Path("/private/x-ui.db"), "a" * 40
