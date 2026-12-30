@@ -173,7 +173,7 @@ def main() -> int:
             if health_status != "HEALTHY":
                 raise RuntimeError(f"operations.py panel health check returned {health_status}: {health_detail}")
 
-            cron_line = "17 * * * * echo iran-stack-cron-persistence-fixture"
+            cron_line = "19 * * * * '/root/cert/ip/.xui-ip-ssl/renew-v1' # x-ui managed IP certificate"
             run([
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
                 '(crontab -l 2>/dev/null || true; echo "' + cron_line + '") | crontab -',
@@ -203,6 +203,12 @@ def main() -> int:
             ], check=False)
             if cron_process.returncode != 0:
                 raise RuntimeError("crond did not restart after container recreation")
+            if read_subscription_port(db_path) != str(SUB_CONTAINER_PORT):
+                raise RuntimeError("subPort changed after container recreation")
+            if not check_panel_http(PANEL_CONTAINER_PORT, base_path, time.monotonic() + 20):
+                raise RuntimeError("Private panel HTTP route did not recover after recreation")
+            inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
+            operations.validate_container_scope("x-ui", inspected, require_host_network=True)
 
             print("PASS: pinned 3x-ui image started through the Docker entrypoint wrapper.")
             print("PASS: BusyBox crontab writes survive a real container recreation.")
