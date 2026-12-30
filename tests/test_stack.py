@@ -135,7 +135,7 @@ class StackTests(unittest.TestCase):
                 first = cron_file.read_text(encoding="utf-8")
                 self.assertIn("/usr/local/sbin/panel-ip-renewal.sh", first)
                 self.assertEqual(cron_file.stat().st_mode & 0o777, 0o600)
-                cron_file.write_text(first + "59 4,10,16,22 * * * acme-renew\\n", encoding="utf-8")
+                cron_file.write_text(first + "59 4,10,16,22 * * * acme-renew\n", encoding="utf-8")
                 stack._prepare_runtime_for_services(["x-ui"])
                 second = cron_file.read_text(encoding="utf-8")
                 self.assertEqual(second.count("/usr/local/sbin/panel-ip-renewal.sh"), 1)
