@@ -181,7 +181,7 @@ def main() -> int:
 
             run([
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
-                'grep -Fq "# iran-server-stack Docker OpenRC bypass" /usr/bin/x-ui && grep -Fq \'local reloadCmd="kill -HUP 1; sleep 1; kill -USR1 1"\' /usr/bin/x-ui',
+                'grep -Fq "# iran-server-stack Docker OpenRC bypass" /usr/bin/x-ui && grep -Fq \'local reloadCmd="kill -HUP 1; sleep 1; kill -USR1 1"\' /usr/bin/x-ui && grep -Fq \'if [[ -f "$state/current/reload-pending" ]]; then ip_ssl_reload "$state/current" "$managed_reload"; fi\' /usr/bin/x-ui && grep -Fq \'rm -f -- "$gen/reload-pending"\' /usr/bin/x-ui',
             ])
 
             operations.RUNTIME_DIR = runtime_root
