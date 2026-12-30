@@ -202,19 +202,39 @@ def validate_container_scope(service: str, container: dict[str, Any], *, require
         for mount in (container.get("Mounts") or [])
         if mount.get("Source")
     }
+    actual_binds = {
+        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+        for mount in (container.get("Mounts") or [])
+        if mount.get("Type") == "bind" and mount.get("Source")
+    }
     expected_mounts = {
         (os.path.realpath(source), destination)
         for source, destination in required_mount_mapping(service).items()
     }
-    if not expected_mounts.issubset(actual_mounts):
-        raise OperationsError(
-            f"Refusing to operate on {service}: runtime mount paths/destinations do not match this checkout"
+    if service == "x-ui":
+        legacy_mounts = {
+            item for item in expected_mounts if item[1] != "/etc/crontabs"
+        }
+        wrapper_mount = (
+            os.path.realpath(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"),
+            "/usr/local/bin/iran-stack-3xui-entrypoint.sh",
         )
-    unexpected_binds = {
-        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
-        for mount in (container.get("Mounts") or [])
-        if mount.get("Type") == "bind"
-    } - expected_mounts
+        current_mounts = expected_mounts | {wrapper_mount}
+        if actual_binds == legacy_mounts:
+            accepted_mounts = legacy_mounts
+        elif actual_binds == current_mounts:
+            accepted_mounts = current_mounts
+        else:
+            raise OperationsError(
+                "Refusing to operate on x-ui: panel runtime mounts are neither the safe legacy layout nor the managed Docker layout"
+            )
+    else:
+        if not expected_mounts.issubset(actual_mounts):
+            raise OperationsError(
+                f"Refusing to operate on {service}: runtime mount paths/destinations do not match this checkout"
+            )
+        accepted_mounts = expected_mounts
+    unexpected_binds = actual_binds - accepted_mounts
     if unexpected_binds:
         raise OperationsError(f"Refusing to operate on {service}: unexpected host bind mount detected")
     if service == "x-ui" and require_host_network and (container.get("HostConfig") or {}).get("NetworkMode") != "host":
