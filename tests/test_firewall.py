@@ -124,13 +124,12 @@ class FirewallApplyTests(unittest.TestCase):
             return completed(command)
 
         firewall.apply_plan([firewall.Rule(2222, "tcp", "SSH"), firewall.Rule(20530, "tcp", "3x-ui-management")], runner)
-        self.assertEqual(calls[:3], [
+        self.assertEqual(calls[:2], [
             ["ufw", "default", "deny", "incoming"],
             ["ufw", "default", "allow", "outgoing"],
-            ["ufw", "default", "deny", "routed"],
         ])
-        self.assertEqual(calls[3], ["ufw", "allow", "2222/tcp", "comment", "iran-server-stack: SSH"])
-        self.assertEqual(calls[4], ["ufw", "allow", "20530/tcp", "comment", "iran-server-stack: 3x-ui-management"])
+        self.assertEqual(calls[2], ["ufw", "allow", "2222/tcp", "comment", "iran-server-stack: SSH"])
+        self.assertEqual(calls[3], ["ufw", "allow", "20530/tcp", "comment", "iran-server-stack: 3x-ui-management"])
         self.assertEqual(calls[-1], ["ufw", "--force", "enable"])
 
     def test_active_firewall_is_not_reset(self):
@@ -139,7 +138,7 @@ class FirewallApplyTests(unittest.TestCase):
         def runner(command, **kwargs):
             calls.append(list(command))
             if command == ["ufw", "status", "verbose"]:
-                return completed(command, "Status: active\nDefault: deny (incoming), allow (outgoing), deny (routed)\n")
+                return completed(command, "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n")
             if command == ["ufw", "show", "added"]:
                 return completed(command, "Added user rules:\nufw allow 2222/tcp comment 'iran-server-stack: SSH'\n")
             return completed(command)
