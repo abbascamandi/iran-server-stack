@@ -567,9 +567,19 @@ def main() -> int:
                 check=False,
             )
             if install.returncode != 0:
+                panel_logs = run(
+                    ["docker", "logs", "--tail", "80", "x-ui-panel"],
+                    cwd=checkout,
+                    check=False,
+                ).stdout
+                panel_logs = re.sub(
+                    r"(?i)(username|password|token)(\\s*[:=]\\s*)\\S+",
+                    r"\\1\\2[REDACTED]",
+                    panel_logs,
+                )
                 raise RuntimeError(
-                    f"installer.py --all exited with {install.returncode}:\n"
-                    f"{install.stdout[-8000:]}"
+                    f"installer.py --all exited with {install.returncode}:\\n"
+                    f"{install.stdout[-5000:]}\\nPanel startup diagnostics:\\n{panel_logs[-5000:]}"
                 )
 
             if not private_env.is_file():
