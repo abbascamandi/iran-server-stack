@@ -1,11 +1,11 @@
 # راهنمای موقت توسعه
 
-**هدف فعلی:** پیاده‌سازی و آزمون اصلاح پایدار تمدید گواهی IP در 3x-ui روی Alpine/Docker؛ سپس تکمیل مستندات به‌روزرسانی imageهای Aether و 3x-ui و اجرای CI.
+**هدف فعلی:** تکمیل اصلاح پایدار Cron و تمدید گواهی IP برای 3x-ui روی Alpine/Docker، سپس تحویل PR و اجرای مهاجرت یک‌باره روی میزبان آزمایشی.
 
-**یافته‌های آزمون میزبان مستقل:** فایل‌های گواهی، ACME و دیتابیس اصلی پس از Recreate حفظ شدند، اما Cron داخل کانتینر از بین می‌رفت و Job اختصاصی تمدید IP ثبت نمی‌شد. علت HTTPS قطع‌شده در یک اجرای دستی Compose نیز حذف `--project-directory` بود که مسیرهای Volume را به `.generated/runtime` منحرف کرد؛ خود `stack.py` این گزینه را درست تنظیم می‌کند.
+**وضعیت پیاده‌سازی:** Crontab ریشه در `runtime/3xui-crontabs` پایدار شده؛ EntryPoint wrapper، `crond` را در Docker بالا می‌آورد، OpenRC ناموجود را دور می‌زند، فرمان reload اولیه و زمان‌بندی تمدید upstream را به مسیر Docker-safe هدایت می‌کند. Wrapper تمدید، `managed_reload` را قبل از `renew-v1` تنظیم می‌کند. Crontab نیز وارد Backup/Restore شده است.
 
-**اصلاح پیشنهادی در این شاخه:** Crontab ریشه به `runtime/3xui-crontabs` منتقل می‌شود؛ EntryPoint wrapper، crond را در Docker/Alpine بالا می‌آورد و OpenRC را دور می‌زند؛ Job تمدید IP از wrapper اختصاصی، `managed_reload` معتبر Docker را پیش از اجرای `renew-v1` اعمال می‌کند. آزمون CI باید راه‌اندازی Cron، ماندگاری Job و فرمان reload را با دادهٔ ساختگی بسنجد.
+**شواهد CI تا این لحظه:** unit tests و render موفق؛ آزمون runtime پنل با Recreate واقعی کانتینر و حفظ Cron/گواهی/HTTPS موفق؛ آزمون upgrade/rollback پنل و clean-installهای پنل و Aether موفق. نصب کامل کل stack و چند آزمون سازگاری باقی‌مانده هنوز در حال اجرا هستند.
 
-**سیاست Update:** فرمان‌های `x-ui update` و `aether.sh update` داخل کانتینر جایگزین مسیر image-based مخزن نیستند. 3x-ui در Docker باید با image جدید Recreate شود؛ `aether.sh update` upstream برای Termux است. مسیر مخزن (`releases.py stage`, `operations.py update-aether`, `operations.py update-x-ui`, `releases.py promote`) همراه snapshot، health و rollback حفظ می‌شود.
+**مسیر Update:** فقط مسیر image/digest مخزن را به‌کار ببر. منوی Update داخل کانتینر، image lock را عوض نمی‌کند؛ `aether.sh update` upstream برای Termux است، نه Docker. راهنمای نصب، دستورهای مخزن و مهاجرت یک‌بارهٔ پنل را توضیح می‌دهد.
 
-**ایمنی:** هیچ تغییری روی Production انجام نشود. فقط CI و میزبان آزمایشی مجازند. تمدید واقعی گواهی IP هنوز باید در موعد ACME با بررسی گواهی جدید و هر دو listener اثبات شود؛ از تمدید اجباری روی IP عملیاتی استفاده نشود. تونل‌پایداری H2/H3 روی میزبان آزمایشی ناپایدار قبلی دوباره آزمایش نشود.
+**ایمنی و محدودیت:** هیچ تغییری روی Production انجام نشود. بعد از موفقیت CI، PR باید بازبینی/ادغام و روی میزبان آزمایشی مهاجرت شود. تمدید واقعی گواهی IP هنوز در موعد ACME آزمایش نشده؛ از تمدید اجباری روی IP عملیاتی استفاده نکن. تونل‌پایداری H2/H3 روی میزبان آزمایشی ناپایدار قبلی دوباره آزمایش نشود.
