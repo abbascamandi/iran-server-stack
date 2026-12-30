@@ -36,6 +36,20 @@ class FirewallParsingTests(unittest.TestCase):
         with self.assertRaisesRegex(firewall.FirewallError, "Could not identify an active sshd"):
             firewall.discover_ssh_ports({}, runner)
 
+    def test_rejects_duplicate_environment_settings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / ".env"
+            path.write_text("XUI_PORT=20530\\nXUI_PORT=20531\\n")
+            with self.assertRaisesRegex(firewall.FirewallError, "Duplicate setting"):
+                firewall.read_env(path)
+
+    def test_rejects_env_symlink_even_when_target_is_missing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / ".env"
+            path.symlink_to(Path(temp) / "missing")
+            with self.assertRaisesRegex(firewall.FirewallError, "symbolic link"):
+                firewall.read_env(path)
+
     def test_parses_and_validates_port_lists(self):
         self.assertEqual(firewall.parse_port_list("443, 8443", "ports"), [443, 8443])
         with self.assertRaises(firewall.FirewallError):
