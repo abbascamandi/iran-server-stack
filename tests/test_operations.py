@@ -2178,6 +2178,23 @@ class PanelHealthTests(unittest.TestCase):
             self.assertEqual(existing.read_text(encoding="utf-8"), "keep-me")
 
 
+    def test_panel_container_scope_accepts_verified_legacy_mounts_for_migration(self):
+        roots = operations.required_mount_mapping("x-ui")
+        legacy_mounts = [
+            {"Type": "bind", "Source": str(source), "Destination": destination}
+            for source, destination in roots.items()
+            if destination != "/etc/crontabs"
+        ]
+        container = {
+            "Config": {"Labels": {
+                "com.docker.compose.project": operations.PROJECT_NAME,
+                "com.docker.compose.service": "x-ui",
+            }},
+            "Mounts": legacy_mounts,
+            "HostConfig": {"NetworkMode": "host"},
+        }
+        operations.validate_container_scope("x-ui", container)
+
     def test_panel_container_scope_requires_host_network(self):
         roots = operations.required_mount_mapping("x-ui")
         self.assertEqual(roots[operations.RUNTIME_DIR / "3xui-crontabs"], "/etc/crontabs")
