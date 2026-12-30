@@ -31,6 +31,8 @@ import stack
 import xray
 
 ROOT = Path(__file__).resolve().parents[1]
+PANEL_ENTRYPOINT_WRAPPER = ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"
+PANEL_IP_RENEWAL_WRAPPER = ROOT / "x-ui" / "panel-ip-renewal.sh"
 PROJECT_NAME = "iran-server-stack"
 RUNTIME_DIR = ROOT / "runtime"
 BACKUP_DIR = ROOT / "backups"
@@ -69,6 +71,7 @@ def service_roots(service: str) -> list[Path]:
     if instance_id == "x-ui":
         return [
             RUNTIME_DIR / "3xui",
+            RUNTIME_DIR / "3xui-crontabs",
             RUNTIME_DIR / "acme",
             RUNTIME_DIR / "certs",
         ]
@@ -82,15 +85,19 @@ def required_mount_mapping(service: str) -> dict[Path, str]:
     roots = service_roots(service)
     if service == "x-ui":
         return {
+            PANEL_ENTRYPOINT_WRAPPER: "/usr/local/bin/iran-stack-entrypoint.sh",
+            PANEL_IP_RENEWAL_WRAPPER: "/usr/local/sbin/panel-ip-renewal.sh",
             roots[0]: "/etc/x-ui",
-            roots[1]: "/root/.acme.sh",
-            roots[2]: "/root/cert",
+            roots[1]: "/etc/crontabs",
+            roots[2]: "/root/.acme.sh",
+            roots[3]: "/root/cert",
         }
     return {roots[0]: "/data"}
 
 
 def required_mount_roots(service: str) -> list[Path]:
-    return list(required_mount_mapping(service).keys())
+    """Runtime data roots to snapshot; code mounts are validated but never archived."""
+    return service_roots(service)
 
 
 def env_file_for(service: str) -> Path:
