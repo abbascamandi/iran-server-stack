@@ -2254,6 +2254,7 @@ class PanelHealthTests(unittest.TestCase):
              patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
              patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
              patch.object(operations, "confirm"), \
+             patch.object(operations.stack, "_prepare_runtime_for_services"), \
              patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
              patch.object(operations, "run_compose"), \
              patch.object(operations, "create_snapshot", return_value=backup), \
@@ -2285,6 +2286,7 @@ class PanelHealthTests(unittest.TestCase):
              patch.object(operations, "_verify_started_xui", side_effect=[None, operations.OperationsError("candidate unhealthy")]), \
              patch.object(operations, "env_file_for", return_value=Path("/tmp/private.env")), \
              patch.object(operations, "confirm"), \
+             patch.object(operations.stack, "_prepare_runtime_for_services"), \
              patch.object(operations, "image_override", return_value=__import__("contextlib").nullcontext(Path("/tmp/override.json"))), \
              patch.object(operations, "run_compose"), \
              patch.object(operations, "create_snapshot", return_value=backup), \
