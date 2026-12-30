@@ -63,7 +63,7 @@ sudo python3 scripts/firewall.py apply
 
 - Default incoming: deny
 - Default outgoing: allow
-- Default routed: deny
+- Routed/Docker forwarding policy: unchanged
 - IPv4 و IPv6: هر دو باید تحت پوشش UFW باشند.
 - فقط پورت‌های نمایش‌داده‌شده در طرح مجاز می‌شوند.
 
