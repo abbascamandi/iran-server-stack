@@ -226,7 +226,7 @@ fi
             ])
             expected_reload = r"managed_reload=kill\ -HUP\ 1\;\ sleep\ 1\;\ kill\ -USR1\ 1"
             if reload_setting != expected_reload:
-                raise RuntimeError("IP renewal wrapper did not install the validated Docker reload command")
+                raise RuntimeError(f"IP renewal wrapper reload mismatch: actual={reload_setting!r}, expected={expected_reload!r}")
             marker = run([
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
                 "test -f /tmp/panel-ip-renewal-ran && echo ran",
