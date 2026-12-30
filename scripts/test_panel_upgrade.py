@@ -120,7 +120,11 @@ def start_panel(name: str, image: str, runtime: Path, *, database_read_only: boo
         "docker", "run", "--detach", "--name", name,
         "--publish", "127.0.0.1::2053/tcp",
         "--publish", "127.0.0.1::18443/tcp",
+        "--entrypoint", "/usr/local/bin/iran-stack-entrypoint.sh",
+        "--volume", f"{ROOT / 'x-ui' / 'docker-entrypoint-wrapper.sh'}:/usr/local/bin/iran-stack-entrypoint.sh:ro",
+        "--volume", f"{ROOT / 'x-ui' / 'panel-ip-renewal.sh'}:/usr/local/sbin/panel-ip-renewal.sh:ro",
         "--volume", f"{runtime / '3xui'}:/etc/x-ui",
+        "--volume", f"{runtime / '3xui-crontabs'}:/etc/crontabs",
         "--volume", f"{runtime / 'acme'}:/root/.acme.sh",
         "--volume", f"{runtime / 'certs'}:/root/cert",
         "--env", "XUI_PORT=2053",
@@ -422,8 +426,11 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="xui-upgrade-rollback-") as temporary:
         root = Path(temporary)
         runtime = root / "runtime"
-        for name in ("3xui", "acme", "certs"):
+        for name in ("3xui", "3xui-crontabs", "acme", "certs"):
             (runtime / name).mkdir(mode=0o700, parents=True)
+        cron_file = runtime / "3xui-crontabs" / "root"
+        cron_file.write_text(stack.PANEL_ROOT_CRONTAB, encoding="utf-8")
+        cron_file.chmod(0o600)
         db_path = runtime / "3xui" / "x-ui.db"
         panel_settings.ensure_subscription_port(db_path, SUB_PORT)
         (runtime / "acme" / "upgrade-fixture.txt").write_text("acme-before-upgrade", encoding="utf-8")
