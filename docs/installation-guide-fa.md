@@ -333,13 +333,15 @@ python3 scripts/xray.py
 
 پس از ادغام outbound و rule، از قابلیت بررسی و Apply تنظیمات در پنل استفاده کن و ابتدا با یک کلاینت آزمایشی مسیر را بررسی کن. وجود outbound در فایل تولیدشده به‌تنهایی به معنی فعال‌شدن route نیست.
 
+اگر مقدار `XUI_PORT` را در `.env` تغییر دادی، فقط اجرای `stack.py render` کافی نیست: باید سرویس پنل با Compose دوباره ایجاد شود تا متغیر محیطی جدید وارد کانتینر شود. تنظیم `XUI_PORT` در زمان اجرا بر مقدار ذخیره‌شدهٔ `webPort` اولویت دارد؛ تغییر تنظیمات پنل به‌تنهایی نمی‌تواند متغیر قدیمیِ داخل کانتینر را خنثی کند. فرمان‌های دقیق و روش بررسی در [راهنمای گواهی و دسترسی پنل](panel-tls-runbook-fa.md) آمده‌اند.
+
 ## ۹. دامنه، گواهی و فایروال
 
 پس از نصب و تعیین Inboundهای Xray، راهنمای [فایروال UFW](firewall-runbook-fa.md) را دنبال کن. ابتدا `sudo python3 scripts/firewall.py plan` را اجرا و فهرست SSH، پورت مدیریت، Subscription و Inboundهای TCP/UDP را بازبینی کن؛ سپس با `sudo python3 scripts/firewall.py apply` و تأیید صریح، سیاست ورودی Default Deny را فعال کن. نشست SSH فعلی را تا زمان آزمایش اتصال از نشست دوم باز نگه دار. این ماژول قوانین UFW موجود و ناشناس را reset نمی‌کند و اگر سیاست قبلی با طرح ناسازگار باشد، متوقف می‌شود.
 
 UFW در مسیر نصب پیش‌نیازها نصب می‌شود، اما خودکار فعال نمی‌شود. روی میزبان موجود اگر UFW نصب نیست، ابتدا آن را با `sudo apt-get install ufw` نصب کن. پورت‌های Inbound Xray را در `FIREWALL_EXTRA_TCP_PORTS` و `FIREWALL_EXTRA_UDP_PORTS` تعریف کن؛ پورت SSH و پورت‌های پنل در صورت وجود دیتابیس به‌صورت خودکار شناسایی می‌شوند. توجه کن Docker برای port publishing عمومی ممکن است از قواعد معمول UFW عبور کند؛ در این مخزن پورت‌های Aether فقط روی Loopback هستند و پنل/Xray از Host Networking استفاده می‌کنند.
 
-برای صدور گواهی، از دامنه و حساب ACME آزمایشی یا متعلق به همین نصب استفاده کن. دادهٔ ACME در `runtime/acme` و فایل‌های گواهی در `runtime/certs` نگهداری می‌شوند؛ این مسیرها را حذف نکن. جزئیات آزمون صدور، ماندگاری و تمدید در [چک‌لیست پذیرش میزبان مستقل](final-clean-host-acceptance-checklist.md) آمده است.
+برای فعال‌کردن HTTPS روی هر دو سرویس پنل و Subscription، راهنمای [گواهی IP برای پنل و Subscription](panel-tls-runbook-fa.md) را دنبال کن. 3x-ui برای این دو listener دو جفت تنظیم جداگانه (`webCertFile`/`webKeyFile` و `subCertFile`/`subKeyFile`) دارد؛ می‌توان هر دو را به همان فایل گواهی و کلید IP متصل کرد. دادهٔ ACME در `runtime/acme` و فایل‌های گواهی در `runtime/certs` نگهداری می‌شوند؛ این مسیرها را حذف نکن. آزمون تمدید و ماندگاری هر دو listener در [چک‌لیست پذیرش میزبان مستقل](final-clean-host-acceptance-checklist.md) ثبت شده است.
 
 ## ۱۰. Backup، Restore و نگهداری
 
