@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -284,7 +285,10 @@ def _prepare_runtime_for_services(services: list[str]) -> None:
                 (ROOT / "runtime" / name).mkdir(
                     mode=0o700, parents=True, exist_ok=True
                 )
-            cron_file = ROOT / "runtime" / "3xui-crontabs" / "root"
+            cron_dir = ROOT / "runtime" / "3xui-crontabs"
+            if cron_dir.is_symlink():
+                raise StackError("Refusing to use a symlink as the persistent 3x-ui crontab directory")
+            cron_file = cron_dir / "root"
             if cron_file.is_symlink():
                 raise StackError("Refusing to use a symlink as the persistent 3x-ui root crontab")
             if cron_file.exists():
@@ -297,10 +301,24 @@ def _prepare_runtime_for_services(services: list[str]) -> None:
             renewal_job = "/usr/local/sbin/panel-ip-renewal.sh"
             if renewal_job not in content:
                 content = content.rstrip() + f"\n19 * * * * /bin/sh {renewal_job} # x-ui managed IP certificate\n"
+            temporary_path: Path | None = None
             try:
-                cron_file.write_text(content, encoding="utf-8")
-                os.chmod(cron_file, 0o600)
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=cron_dir,
+                    prefix=".root.",
+                    delete=False,
+                ) as temporary:
+                    temporary.write(content)
+                    temporary.flush()
+                    os.fsync(temporary.fileno())
+                    temporary_path = Path(temporary.name)
+                os.chmod(temporary_path, 0o600)
+                os.replace(temporary_path, cron_file)
             except OSError as exc:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
                 raise StackError(f"Cannot prepare persistent 3x-ui crontab: {exc}") from exc
 
 
