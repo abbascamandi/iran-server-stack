@@ -116,11 +116,32 @@ class StackTests(unittest.TestCase):
         self.assertEqual(panel["profiles"], ["panel"])
         self.assertEqual(panel["network_mode"], "host")
         self.assertEqual(panel["environment"]["XUI_PORT"], "${XUI_PORT:-20530}")
+        self.assertEqual(panel["entrypoint"], ["/bin/sh", "/usr/local/bin/iran-stack-entrypoint.sh"])
+        self.assertIn("./x-ui/docker-entrypoint-wrapper.sh:/usr/local/bin/iran-stack-entrypoint.sh:ro", panel["volumes"])
+        self.assertIn("./x-ui/panel-ip-renewal.sh:/usr/local/sbin/panel-ip-renewal.sh:ro", panel["volumes"])
         self.assertIn("./runtime/3xui:/etc/x-ui", panel["volumes"])
+        self.assertIn("./runtime/3xui-crontabs:/etc/crontabs", panel["volumes"])
         self.assertIn("./runtime/acme:/root/.acme.sh", panel["volumes"])
         self.assertIn("./runtime/certs:/root/cert", panel["volumes"])
 
-    def test_up_starts_only_selected_aether_instance(self):
+    def test_panel_runtime_prepares_idempotent_persistent_root_crontab(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            with patch.object(stack, "ROOT", root):
+                stack._prepare_runtime_for_services(["x-ui"])
+                cron_file = root / "runtime" / "3xui-crontabs" / "root"
+                first = cron_file.read_text(encoding="utf-8")
+                self.assertIn("/usr/local/sbin/panel-ip-renewal.sh", first)
+                self.assertEqual(cron_file.stat().st_mode & 0o777, 0o600)
+                cron_file.write_text(first + "59 4,10,16,22 * * * acme-renew\\n", encoding="utf-8")
+                stack._prepare_runtime_for_services(["x-ui"])
+                second = cron_file.read_text(encoding="utf-8")
+                self.assertEqual(second.count("/usr/local/sbin/panel-ip-renewal.sh"), 1)
+                self.assertIn("acme-renew", second)
+
+    def test_up_starts_only_selected_aether_instance):
         from types import SimpleNamespace
         from unittest.mock import patch
         import tempfile
