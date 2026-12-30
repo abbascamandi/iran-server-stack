@@ -208,7 +208,7 @@ def main() -> int:
                 raise RuntimeError("BusyBox crontab did not write the fixture job to the mounted spool")
             cron_process = run([
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
-                'ps | grep -q "[c]rond" && echo running',
+                'ps | grep -q "[c]rond" && echo running && echo running',
             ], check=False)
             if cron_process != "running":
                 raise RuntimeError("Docker entrypoint did not start crond")
@@ -227,9 +227,9 @@ def main() -> int:
                 raise RuntimeError("Root crontab job did not survive container recreation")
             cron_process = run([
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
-                'ps | grep -q "[c]rond"',
+                'ps | grep -q "[c]rond" && echo running',
             ], check=False)
-            if cron_process.returncode != 0:
+            if cron_process != "running":
                 raise RuntimeError("crond did not restart after container recreation")
             if read_subscription_port(db_path) != str(SUB_CONTAINER_PORT):
                 raise RuntimeError("subPort changed after container recreation")
