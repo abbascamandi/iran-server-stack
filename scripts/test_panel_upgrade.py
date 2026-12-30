@@ -125,7 +125,7 @@ def start_panel(name: str, image: str, runtime: Path, *, database_read_only: boo
         "--entrypoint", "/bin/sh",
         "--volume", f"{ROOT / 'x-ui' / 'docker-entrypoint-wrapper.sh'}:/usr/local/bin/iran-stack-entrypoint.sh:ro",
         "--volume", f"{ROOT / 'x-ui' / 'panel-ip-renewal.sh'}:/usr/local/sbin/panel-ip-renewal.sh:ro",
-        "--volume", f"{runtime / '3xui'}:/etc/x-ui",
+        "--volume", f"{runtime / '3xui'}:/etc/x-ui" + (":ro" if database_read_only else ""),
         "--volume", f"{runtime / '3xui-crontabs'}:/etc/crontabs",
         "--volume", f"{runtime / 'acme'}:/root/.acme.sh",
         "--volume", f"{runtime / 'certs'}:/root/cert",
@@ -134,10 +134,11 @@ def start_panel(name: str, image: str, runtime: Path, *, database_read_only: boo
         "--env", "XUI_ENABLE_FAIL2BAN=false",
     ]
     if database_read_only:
-        # Overlay only the SQLite file as read-only while leaving the rest of
-        # the disposable runtime writable. A candidate requiring a DB migration
-        # must fail closed instead of partially rewriting the old database.
-        args.extend(["--volume", f"{runtime / '3xui' / 'x-ui.db'}:/etc/x-ui/x-ui.db:ro"])
+        # Make the persistent panel-state mount read-only so SQLite cannot
+        # create a writable WAL/SHM sidecar beside the read-only database file.
+        # A candidate requiring a DB migration must fail closed without altering
+        # the old database or its sidecar state.
+        pass
     args.extend([image, "/usr/local/bin/iran-stack-entrypoint.sh"])
     run(args, timeout=60)
     return wait_for_panel(name, runtime / "3xui" / "x-ui.db", time.monotonic() + STARTUP_TIMEOUT)
