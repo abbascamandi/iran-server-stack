@@ -1016,11 +1016,11 @@ def validate_image_for_service(service: str, image: str) -> None:
 
 
 def create_snapshot(service: str, image: str, reason: str, *, include_manifest: bool = False) -> dict[str, Any]:
+    validate_image_for_service(service, image)
     if service == "x-ui":
         # On the first backup/update after introducing the persistent cron
         # volume, import the old container-layer crontab before snapshotting.
         stack._prepare_runtime_for_services(["x-ui"], root=ROOT)
-    validate_image_for_service(service, image)
     roots = service_roots(service)
     if include_manifest:
         if not service.startswith("aether-"):
