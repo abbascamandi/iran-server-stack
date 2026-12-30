@@ -6,7 +6,7 @@
 
 نسخه‌های قفل‌شدهٔ 3x-ui در این مخزن، منوی داخلی مدیریت گواهی IP را دارند. در کانتینر پنل:
 
-    docker exec -it x-ui-panel x-ui
+    docker exec -it x-ui-panel /app/x-ui
 
 از منوی اصلی گزینهٔ 20 (SSL Certificate Management) را باز کن و:
 
