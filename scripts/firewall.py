@@ -14,7 +14,6 @@ from typing import Callable, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = ROOT / ".env"
-PANEL_DB = ROOT / "runtime" / "3xui" / "x-ui.db"
 MARKER = "iran-server-stack"
 
 
@@ -189,12 +188,19 @@ def existing_rules(runner: Callable[..., subprocess.CompletedProcess[str]] = run
     return [line.strip() for line in result.stdout.splitlines() if line.strip().startswith("ufw ")]
 
 
-def validate_existing_rules(rules: list[str]) -> None:
+def validate_existing_rules(rules: list[str], planned: list[Rule]) -> None:
     unexpected = [line for line in rules if MARKER not in line]
     if unexpected:
         raise FirewallError(
             "Existing UFW rules not owned by this project were found. No changes were made; "
             "review/reconcile them manually before using this automation."
+        )
+    desired = {rule.command for rule in planned}
+    stale = [line for line in rules if line not in desired]
+    if stale:
+        raise FirewallError(
+            "Existing project-managed UFW rules are not present in the current plan. "
+            "No changes were made; review/remove stale rules manually after verifying access."
         )
 
 
@@ -250,7 +256,7 @@ def confirm(expected: str) -> None:
 def apply_plan(rules: list[Rule], runner: Callable[..., subprocess.CompletedProcess[str]] = run) -> None:
     active, status, _ = ufw_state(runner)
     added = existing_rules(runner)
-    validate_existing_rules(added)
+    validate_existing_rules(added, rules)
     if active:
         validate_active_defaults(status)
     else:
