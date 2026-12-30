@@ -1823,6 +1823,7 @@ class PanelHealthTests(unittest.TestCase):
     def test_panel_health_is_healthy_when_both_ports_db_and_http_pass(self):
         with patch.object(operations, "tcp_listener_open", return_value=True), \
              patch.object(operations, "_panel_database_subscription_port", return_value="18443"), \
+             patch.object(operations, "_panel_database_listen_ip", return_value="127.0.0.1"), \
              patch.object(operations, "_panel_http_reachable", return_value=True):
             status, detail = operations.panel_application_health(
                 2053, 18443, Path("/private/x-ui.db"), "a" * 40
@@ -1854,9 +1855,20 @@ class PanelHealthTests(unittest.TestCase):
             )
         self.assertEqual(status, "DEGRADED")
 
+    def test_panel_health_is_degraded_when_management_bind_is_public(self):
+        with patch.object(operations, "tcp_listener_open", return_value=True), \
+             patch.object(operations, "_panel_database_subscription_port", return_value="18443"), \
+             patch.object(operations, "_panel_database_listen_ip", return_value="0.0.0.0"):
+            status, detail = operations.panel_application_health(
+                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+            )
+        self.assertEqual(status, "DEGRADED")
+        self.assertIn("SSH tunnel only", detail)
+
     def test_panel_health_is_degraded_when_http_endpoint_fails(self):
         with patch.object(operations, "tcp_listener_open", return_value=True), \
              patch.object(operations, "_panel_database_subscription_port", return_value="18443"), \
+             patch.object(operations, "_panel_database_listen_ip", return_value="127.0.0.1"), \
              patch.object(operations, "_panel_http_reachable", return_value=False):
             status, _ = operations.panel_application_health(
                 2053, 18443, Path("/private/x-ui.db"), "a" * 40
