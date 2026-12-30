@@ -219,6 +219,14 @@ fi
             if not reload_command:
                 raise RuntimeError("Initial IP certificate issuance still uses the unsupported systemctl/OpenRC reload command")
 
+            cert_state = run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                "ls -la /root/cert/ip/.xui-ip-ssl/current && "
+                "test -f /root/cert/ip/.xui-ip-ssl/current/config && "
+                "test -x /root/cert/ip/.xui-ip-ssl/current/renew-v1 && echo ready",
+            ])
+            if cert_state.splitlines()[-1] != "ready":
+                raise RuntimeError(f"Synthetic IP certificate state is not visible inside container: {cert_state}")
             run(["docker", "exec", CONTAINER_NAME, "sh", "/usr/local/sbin/panel-ip-renewal.sh"])
             reload_setting = run([
                 "docker", "exec", CONTAINER_NAME, "grep", "^managed_reload=",
