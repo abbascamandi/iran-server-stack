@@ -179,7 +179,8 @@ class OperationsTests(unittest.TestCase):
                 path.write_text(value, encoding="utf-8")
             with patch.object(operations, "ROOT", root), \
                  patch.object(operations, "RUNTIME_DIR", runtime), \
-                 patch.object(operations, "BACKUP_DIR", root / "backups"):
+                 patch.object(operations, "BACKUP_DIR", root / "backups"), \
+                 patch.object(operations.stack, "_read_existing_panel_crontab", return_value=None):
                 metadata = operations.create_snapshot(
                     "x-ui",
                     "ghcr.io/mhsanaei/3x-ui@sha256:" + "f" * 64,
@@ -1931,7 +1932,8 @@ class PanelHealthTests(unittest.TestCase):
             with patch.object(operations, "ROOT", root), \
                  patch.object(operations, "RUNTIME_DIR", runtime), \
                  patch.object(operations, "BACKUP_DIR", backup_dir), \
-                 patch.object(operations, "require_backup_space", return_value=1):
+                 patch.object(operations, "require_backup_space", return_value=1), \
+                 patch.object(operations.stack, "_read_existing_panel_crontab", return_value=None):
                 old_aether = create_backup(
                     "aether-h2", "manual-backup", "2026-12-20T00:00:00+00:00"
                 )
