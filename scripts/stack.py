@@ -28,7 +28,7 @@ PANEL_ROOT_CRONTAB = """# do daily/weekly/monthly maintenance
 0       2       *       *       *       run-parts /etc/periodic/daily
 0       3       *       *       6       run-parts /etc/periodic/weekly
 0       5       1       *       *       run-parts /etc/periodic/monthly
-19 * * * * /usr/local/sbin/panel-ip-renewal.sh # x-ui managed IP certificate
+19 * * * * /bin/sh /usr/local/sbin/panel-ip-renewal.sh # x-ui managed IP certificate
 """
 
 
@@ -296,7 +296,7 @@ def _prepare_runtime_for_services(services: list[str]) -> None:
                 content = PANEL_ROOT_CRONTAB
             renewal_job = "/usr/local/sbin/panel-ip-renewal.sh"
             if renewal_job not in content:
-                content = content.rstrip() + f"\n19 * * * * {renewal_job} # x-ui managed IP certificate\n"
+                content = content.rstrip() + f"\n19 * * * * /bin/sh {renewal_job} # x-ui managed IP certificate\n"
             try:
                 cron_file.write_text(content, encoding="utf-8")
                 os.chmod(cron_file, 0o600)
