@@ -540,7 +540,7 @@ def _stack_command(*arguments: str) -> list[str]:
 
 
 def prepare_panel_settings(root: Path = ROOT) -> None:
-    """Initialize the subscription port only in a fresh 3x-ui database."""
+    """Initialize safe listener settings only in a fresh 3x-ui database."""
     database_path = root / "runtime" / "3xui" / "x-ui.db"
     port = configured_subscription_port(root)
     try:
@@ -548,7 +548,10 @@ def prepare_panel_settings(root: Path = ROOT) -> None:
     except panel_settings.PanelSettingsError as exc:
         raise InstallerError(str(exc)) from exc
     if initialized:
-        print(f"Initialized 3x-ui subscription port in fresh database: TCP/{port}.")
+        print(
+            f"Initialized 3x-ui subscription port TCP/{port} and bound "
+            "the management panel to 127.0.0.1 (SSH tunnel only)."
+        )
 
 
 def deploy(modules: Sequence[str], root: Path = ROOT) -> None:
