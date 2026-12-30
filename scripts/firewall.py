@@ -47,10 +47,10 @@ def run(command: Sequence[str], *, timeout: int = 15) -> subprocess.CompletedPro
 
 def read_env(path: Path = ENV_FILE) -> dict[str, str]:
     values: dict[str, str] = {}
-    if not path.exists():
-        return values
     if path.is_symlink():
         raise FirewallError(f"Refusing to read a symbolic link as .env: {path}")
+    if not path.exists():
+        return values
     try:
         for raw in path.read_text(encoding="utf-8").splitlines():
             line = raw.strip()
@@ -58,7 +58,10 @@ def read_env(path: Path = ENV_FILE) -> dict[str, str]:
                 continue
             key, value = line.split("=", 1)
             value = value.split("#", 1)[0].strip().strip('"').strip("'")
-            values[key.strip()] = value
+            normalized_key = key.strip()
+            if normalized_key in values:
+                raise FirewallError(f"Duplicate setting in .env: {normalized_key}")
+            values[normalized_key] = value
     except OSError as exc:
         raise FirewallError(f"Cannot read {path}: {exc}") from exc
     return values
@@ -142,9 +145,9 @@ def build_plan(
     env = read_env(root / ".env")
     rules = [Rule(port, "tcp", "SSH") for port in discover_ssh_ports(env, runner)]
     panel_db = root / "runtime" / "3xui" / "x-ui.db"
+    if panel_db.is_symlink():
+        raise FirewallError("Refusing to follow a symbolic link for runtime/3xui/x-ui.db")
     if panel_db.exists():
-        if panel_db.is_symlink():
-            raise FirewallError("Refusing to follow a symbolic link for runtime/3xui/x-ui.db")
         for key, default, purpose in (
             ("XUI_PORT", "20530", "3x-ui-management"),
             ("XUI_SUB_PORT", "18443", "3x-ui-subscription"),
