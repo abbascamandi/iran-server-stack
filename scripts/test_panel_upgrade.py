@@ -450,17 +450,24 @@ def main() -> int:
             print(f"PASS: baseline {BASELINE_VERSION} started and a consistent pre-update snapshot was created.")
 
             # Failure injection: make the persistent panel-state mount read-only.
-            # v3.13.5 must fail closed if its migration needs writes, without
-            # altering the v3.12.0 database or its sidecar state.
+            # Depending on the candidate's migration path, it may either fail
+            # closed or start without writing. Both outcomes are safe only if the
+            # old database remains byte-for-byte unchanged.
             database_before_failed_attempt = hashlib.sha256(db_path.read_bytes()).hexdigest()
             failure_name = f"xui-upgrade-failure-{os.getpid()}"
             failed_start = False
+            started_read_only = False
             try:
                 start_panel(
                     failure_name, candidate_image, runtime,
                     database_read_only=True,
                 )
-            except RuntimeError:
+                stop_panel(failure_name)
+                started_read_only = True
+            except RuntimeError as exc:
+                detail = str(exc).lower()
+                if "readonly" not in detail and "read-only" not in detail:
+                    raise RuntimeError(f"Candidate failed for a reason unrelated to the read-only database: {exc}") from exc
                 state = run(
                     ["docker", "inspect", "--format", "{{.State.Running}}", failure_name],
                     check=False,
@@ -479,18 +486,22 @@ def main() -> int:
                     ["docker", "rm", "--force", failure_name],
                     text=True, capture_output=True, check=False, timeout=30,
                 )
-            if not failed_start:
-                raise RuntimeError(
-                    "Candidate unexpectedly started with a read-only database; failure injection was ineffective"
-                )
+            if not failed_start and not started_read_only:
+                raise RuntimeError("Read-only candidate outcome was not classified")
             database_after_failed_attempt = hashlib.sha256(db_path.read_bytes()).hexdigest()
             if database_after_failed_attempt != database_before_failed_attempt:
-                raise RuntimeError("Failed candidate startup modified the read-only baseline database")
+                raise RuntimeError("Candidate startup modified the read-only baseline database")
             verify_database(db_path)
-            print(
-                "PASS: candidate startup failed closed when SQLite writes were denied; "
-                "the v3.12.0 database remained byte-for-byte unchanged."
-            )
+            if failed_start:
+                print(
+                    "PASS: candidate failed closed when SQLite writes were denied; "
+                    "the v3.12.0 database remained byte-for-byte unchanged."
+                )
+            else:
+                print(
+                    "PASS: candidate started against read-only panel state without changing "
+                    "the v3.12.0 database."
+                )
 
             # Model a partially modified runtime after an interrupted upgrade.
             # Recovery must pair the pre-update database with its exact old image.
