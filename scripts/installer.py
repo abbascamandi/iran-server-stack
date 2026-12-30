@@ -549,8 +549,8 @@ def prepare_panel_settings(root: Path = ROOT) -> None:
         raise InstallerError(str(exc)) from exc
     if initialized:
         print(
-            f"Initialized 3x-ui subscription port TCP/{port} and bound "
-            f"management panel port TCP/{configured_panel_port(root)}."
+            f"Initialized 3x-ui subscription port TCP/{port}; "
+            f"management port is configured as TCP/{configured_panel_port(root)}."
         )
 
 
