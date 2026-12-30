@@ -212,7 +212,7 @@ def validate_active_defaults(status: str) -> None:
     if not match:
         raise FirewallError("Could not verify UFW default policies")
     defaults = match.group(1).lower()
-    for expected in ("deny (incoming)", "allow (outgoing)", "deny (routed)"):
+    for expected in ("deny (incoming)", "allow (outgoing)"):
         if expected not in defaults:
             raise FirewallError(
                 "UFW is already active with a different default policy. No changes were made; "
@@ -225,7 +225,7 @@ def plan_text(rules: list[Rule]) -> str:
         "UFW policy:",
         "  default incoming: deny",
         "  default outgoing: allow",
-        "  default routed: deny",
+        "  default routed: unchanged (Docker networking is not modified)",
         "  IPv4 and IPv6: enabled",
         "  existing unowned UFW rules: cause a safe refusal; no reset or deletion is attempted",
         "Allow rules:",
@@ -266,7 +266,6 @@ def apply_plan(rules: list[Rule], runner: Callable[..., subprocess.CompletedProc
         for command in (
             ["ufw", "default", "deny", "incoming"],
             ["ufw", "default", "allow", "outgoing"],
-            ["ufw", "default", "deny", "routed"],
         ):
             result = runner(command)
             if result.returncode != 0:
@@ -294,7 +293,7 @@ def cmd_apply(_: argparse.Namespace) -> int:
     check_ipv6_enabled()
     rules, _ = build_plan()
     print(plan_text(rules))
-    print("\nThis will set default-deny incoming, allow outgoing, add the listed ports, and enable UFW.")
+    print("\nThis will set default-deny incoming, allow outgoing, add the listed ports, and enable UFW. Routed/Docker forwarding policy is left unchanged.")
     confirm("APPLY FIREWALL")
     apply_plan(rules)
     print("\nUFW firewall applied. Verify from a second SSH session before closing the current one.")
