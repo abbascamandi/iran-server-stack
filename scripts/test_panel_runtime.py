@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import secrets
 import socket
 import sqlite3
@@ -164,7 +165,9 @@ fi
                     CONTAINER_NAME,
                 ])
                 if state != "true":
-                    raise RuntimeError("Pinned 3x-ui container exited during startup")
+                    logs = run(["docker", "logs", "--tail", "60", CONTAINER_NAME], check=False)
+                    logs = re.sub(r"(?i)(username|password|token)(\\s*[:=]\\s*)\\S+", r"\\1\\2[REDACTED]", logs)
+                    raise RuntimeError(f"Pinned 3x-ui container exited during startup:\n{logs[-4000:]}")
                 if read_subscription_port(db_path) == str(SUB_CONTAINER_PORT):
                     if wait_for_tcp(sub_host_port, min(deadline, time.monotonic() + 3)):
                         break
