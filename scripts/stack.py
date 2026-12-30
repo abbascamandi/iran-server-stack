@@ -368,9 +368,15 @@ def _prepare_runtime_for_services(services: list[str], *, root: Path | None = No
                 (root / "runtime" / name).mkdir(
                     mode=0o700, parents=True, exist_ok=True
                 )
+            try:
+                os.chmod(cron_dir, 0o700)
+            except OSError as exc:
+                raise StackError("Could not secure the persistent 3x-ui crontab directory") from exc
             cron_file = cron_dir / "root"
             if cron_file.is_symlink():
                 raise StackError("Refusing to use a symlink as the persistent 3x-ui root crontab")
+            if cron_file.exists() and not cron_file.is_file():
+                raise StackError("Persistent 3x-ui root crontab must be a regular file")
             if not cron_file.exists():
                 imported = _read_existing_panel_crontab(root, cron_dir)
                 content = imported if imported is not None else PANEL_ROOT_CRONTAB.encode("utf-8")
@@ -385,6 +391,11 @@ def _prepare_runtime_for_services(services: list[str], *, root: Path | None = No
                 finally:
                     if os.path.exists(temporary_name):
                         os.unlink(temporary_name)
+            else:
+                try:
+                    os.chmod(cron_file, 0o600)
+                except OSError as exc:
+                    raise StackError("Could not secure the persistent 3x-ui root crontab") from exc
 
 def _compose_profile_args(services: list[str]) -> list[str]:
     return ["--profile", "panel"] if "x-ui" in services else []
