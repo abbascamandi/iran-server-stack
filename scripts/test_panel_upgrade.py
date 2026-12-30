@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -99,8 +100,9 @@ def wait_for_panel(name: str, db_path: Path, deadline: float) -> tuple[int, int]
     while time.monotonic() < deadline:
         state = run(["docker", "inspect", "--format", "{{.State.Running}}", name], check=False)
         if state != "true":
-            # Container startup may print generated credentials; never forward logs to CI.
-            raise RuntimeError("3x-ui container exited during startup (container logs intentionally suppressed)")
+            logs = run(["docker", "logs", "--tail", "60", name], check=False)
+            logs = re.sub(r"(?i)(username|password|token)(\s*[:=]\s*)\S+", r"\1\2[REDACTED]", logs)
+            raise RuntimeError(f"3x-ui container exited during startup:\n{logs[-4000:]}")
         try:
             management = host_port(name, PANEL_PORT)
             subscription = host_port(name, SUB_PORT)
