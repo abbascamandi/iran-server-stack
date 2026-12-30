@@ -185,6 +185,23 @@ def inspect_container_optional(service: str) -> dict[str, Any] | None:
         raise OperationsError(f"Docker returned invalid container data for {container_name}")
     return container
 
+def _panel_runtime_layout_current(container: dict[str, Any]) -> bool:
+    actual_binds = {
+        (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
+        for mount in (container.get("Mounts") or [])
+        if mount.get("Type") == "bind" and mount.get("Source")
+    }
+    expected = {
+        (os.path.realpath(source), destination)
+        for source, destination in required_mount_mapping("x-ui").items()
+    }
+    wrapper = (
+        os.path.realpath(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"),
+        "/usr/local/bin/iran-stack-3xui-entrypoint.sh",
+    )
+    return actual_binds == expected | {wrapper}
+
+
 def validate_container_scope(service: str, container: dict[str, Any], *, require_host_network: bool = True) -> None:
     """Reject containers not owned by this Compose project and checkout."""
     labels = (container.get("Config") or {}).get("Labels") or {}
@@ -2071,13 +2088,16 @@ def cmd_update_xui(args: argparse.Namespace) -> int:
         raise OperationsError("Running 3x-ui image does not match the active lock; refusing an untracked upgrade")
     validate_image_for_service(service, previous_image)
     _verify_started_xui()
-    if new_image == previous_image:
-        print(f"x-ui already uses candidate image {new_image}; no action taken")
+    runtime_layout_current = _panel_runtime_layout_current(container)
+    if new_image == previous_image and runtime_layout_current:
+        print(f"x-ui already uses candidate image and managed runtime layout {new_image}; no action taken")
         return 0
 
     previous_lock = dict(stack.load_lock()["components"]["x-ui"])
     env_file = env_file_for(service)
     confirm("UPDATE x-ui", args.yes)
+    # Import the old root crontab before stopping or recreating the panel.
+    stack._prepare_runtime_for_services(["x-ui"], root=ROOT)
     with image_override(service, new_image) as override:
         run_compose(service, ["pull", service], env_file, override)
         try:
