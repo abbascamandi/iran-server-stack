@@ -474,6 +474,24 @@ def _panel_database_subscription_port(db_path: Path) -> str | None:
         return None
 
 
+def _panel_database_listen_ip(db_path: Path) -> str | None:
+    """Read the panel management bind address from SQLite without exposing other settings."""
+    from urllib.parse import quote
+    import sqlite3
+
+    if db_path.is_symlink() or not db_path.is_file():
+        return None
+    uri = f"file:{quote(str(db_path))}?mode=ro"
+    try:
+        with sqlite3.connect(uri, uri=True, timeout=3) as connection:
+            rows = connection.execute(
+                "SELECT value FROM settings WHERE key = 'webListen' ORDER BY id"
+            ).fetchall()
+        return str(rows[0][0]) if len(rows) == 1 else None
+    except sqlite3.Error:
+        return None
+
+
 def _panel_http_reachable(port: int, base_path: str, timeout: float = 3.0) -> bool:
     """Probe only the configured private panel route; never log its path or response."""
     import http.client
@@ -528,11 +546,13 @@ def panel_application_health(
         return "UNVERIFIED", "panel database subPort could not be read unambiguously"
     if stored_port != str(subscription_port):
         return "DEGRADED", "database subPort does not match the configured subscription port"
+    if _panel_database_listen_ip(db_path) != "127.0.0.1":
+        return "DEGRADED", "management panel is not configured to listen on 127.0.0.1 (SSH tunnel only)"
     if not _panel_http_reachable(panel_probe_port, base_path):
         return "DEGRADED", "panel HTTP endpoint did not return a successful response"
     return "HEALTHY", (
         f"management TCP/{panel_port}; subscription TCP/{subscription_port}; "
-        "database subPort matches; panel HTTP endpoint reachable"
+        "database subPort matches; management bind is loopback-only; panel HTTP endpoint reachable"
     )
 
 
