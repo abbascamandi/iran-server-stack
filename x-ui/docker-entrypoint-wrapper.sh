@@ -14,9 +14,9 @@ fi
 # The pinned 3x-ui menu tries to manage cron through OpenRC on Alpine even
 # inside Docker, where OpenRC is absent. Skip only that host-service branch.
 if [ -f "$menu_script" ] && grep -q '^ip_ssl_enable_openrc_cron() {' "$menu_script"; then
-    if ! grep -Fq '[[ "\${running_in_docker}" == "true" ]] && return 0' "$menu_script"; then
+    if ! grep -Fq '[[ "$running_in_docker" == "true" ]] && return 0' "$menu_script"; then
         sed -i '/^ip_ssl_enable_openrc_cron() {/a\
-    [[ "\${running_in_docker}" == "true" ]] && return 0' "$menu_script"
+    [[ "$running_in_docker" == "true" ]] && return 0' "$menu_script"
     fi
 fi
 
