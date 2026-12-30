@@ -52,7 +52,13 @@
   docker exec x-ui-panel sh -c 'ps | grep "[c]rond"'
   ```
 
-- پس از Recreate کنترل‌شدهٔ پنل، دوباره وجود Jobها و اجرای `crond` را بررسی کن. مسیرهای `runtime/3xui-crontabs`، `runtime/acme` و `runtime/certs` را حذف نکن.
+- برای نصب موجود، به‌جای Recreate مستقیم از مسیر کنترل‌شده استفاده کن تا snapshot ساخته و Mount جدید اعمال شود:
+
+  ```bash
+  sudo python3 scripts/operations.py update-x-ui
+  ```
+
+  حتی اگر Image از قبل v3.13.5 باشد، اگر کانتینر هنوز Mountهای قدیمی را داشته باشد، این فرمان با snapshot و health check، چیدمان runtime جدید را اعمال می‌کند. پس از آن دوباره وجود Jobها و اجرای `crond` را بررسی کن. مسیرهای `runtime/3xui-crontabs`، `runtime/acme` و `runtime/certs` را حذف نکن.
 - تمدید واقعی و بارگذاری گواهی جدید روی هر دو listener باید روی میزبان آزمایشی و در موعد عادی ACME اثبات شود؛ برای آزمون از تمدید اجباری استفاده نکن.
 - اگر از HTTP-01 استفاده می‌کنی، TCP/80 باید در زمان تمدید هم از اینترنت قابل دسترسی باشد؛ همین قاعده برای TCP/443 در TLS-ALPN-01 برقرار است. این پورت‌ها را فقط در صورت نیاز واقعی challenge و با توجه به سیاست فایروال باز کن.
 
