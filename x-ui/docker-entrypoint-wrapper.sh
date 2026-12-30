@@ -28,11 +28,14 @@ if [ -f "$menu_script" ]; then
         exit 1
     fi
 
-    if grep -Fq 'command=$(ip_ssl_shell_quote "$state/renew-v1")' "$menu_script"; then
-        sed -i 's|command=$(ip_ssl_shell_quote "$state/renew-v1")|command="/bin/sh /usr/local/sbin/panel-ip-renewal.sh" # iran-server-stack Docker renewal wrapper|' "$menu_script"
-    elif ! grep -Fq '# iran-server-stack Docker renewal wrapper' "$menu_script"; then
-        echo "ERROR: pinned 3x-ui IP renewal scheduler was not found; refusing unsafe Docker renewal setup" >&2
-        exit 1
+    if ! grep -Fq '# iran-server-stack Docker renewal wrapper' "$menu_script"; then
+        if grep -Fq 'ip_ssl_schedule' "$menu_script" && grep -Fq 'renew-v1' "$menu_script"; then
+            sed -i '/^[[:space:]]*command=.*renew-v1.*$/c\
+    command="/bin/sh /usr/local/sbin/panel-ip-renewal.sh" # iran-server-stack Docker renewal wrapper' "$menu_script"
+        else
+            echo "ERROR: pinned 3x-ui IP renewal scheduler was not found; refusing unsafe Docker renewal setup" >&2
+            exit 1
+        fi
     fi
 
     if grep -q '^ip_ssl_enable_openrc_cron() {' "$menu_script"; then
