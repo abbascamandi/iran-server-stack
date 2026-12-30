@@ -69,6 +69,7 @@ def service_roots(service: str) -> list[Path]:
     if instance_id == "x-ui":
         return [
             RUNTIME_DIR / "3xui",
+            RUNTIME_DIR / "3xui-crontabs",
             RUNTIME_DIR / "acme",
             RUNTIME_DIR / "certs",
         ]
@@ -83,8 +84,9 @@ def required_mount_mapping(service: str) -> dict[Path, str]:
     if service == "x-ui":
         return {
             roots[0]: "/etc/x-ui",
-            roots[1]: "/root/.acme.sh",
-            roots[2]: "/root/cert",
+            roots[1]: "/etc/crontabs",
+            roots[2]: "/root/.acme.sh",
+            roots[3]: "/root/cert",
         }
     return {roots[0]: "/data"}
 
