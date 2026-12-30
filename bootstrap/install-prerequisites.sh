@@ -59,7 +59,7 @@ run_check() {
   local missing=0
   load_os_release
   log "OS: Ubuntu ${OS_VERSION} (${OS_CODENAME}), architecture: $(dpkg --print-architecture)"
-  for cmd in curl git python3 jq unzip; do
+  for cmd in curl git python3 jq unzip ufw; do
     check_command "$cmd" || missing=1
   done
   if dpkg-query -W -f='${Status}\n' ca-certificates 2>/dev/null | grep -q 'install ok installed'; then
@@ -160,7 +160,7 @@ install_prerequisites() {
   log "Installing base packages on Ubuntu ${OS_VERSION} (${OS_CODENAME})."
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
-  apt-get install -y ca-certificates curl git python3 python3-venv jq unzip
+  apt-get install -y ca-certificates curl git python3 python3-venv jq unzip ufw
 
   if [[ -e "$DOCKER_KEYRING" || -e "$DOCKER_SOURCE" ]]; then
     fail "Docker APT repository configuration already exists at $DOCKER_KEYRING or $DOCKER_SOURCE. Review it manually; refusing to overwrite or remove existing configuration."
