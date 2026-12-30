@@ -82,6 +82,28 @@ def check_panel_http(port: int, base_path: str, deadline: float) -> bool:
     return False
 
 
+def start_panel_container(image: str, runtime_root: Path, base_path: str) -> None:
+    run([
+        "docker", "run", "--detach",
+        "--name", CONTAINER_NAME,
+        "--label", "com.docker.compose.project=iran-server-stack",
+        "--label", "com.docker.compose.service=x-ui",
+        "--network", "host",
+        "--volume", f"{runtime_root / '3xui'}:/etc/x-ui",
+        "--volume", f"{runtime_root / '3xui-crontabs'}:/etc/crontabs",
+        "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
+        "--volume", f"{runtime_root / 'certs'}:/root/cert",
+        "--volume", f"{ROOT / 'x-ui' / 'docker-entrypoint-wrapper.sh'}:/usr/local/bin/iran-stack-3xui-entrypoint.sh:ro",
+        "--env", "IRAN_SERVER_STACK_DOCKER=1",
+        "--env", f"XUI_INIT_WEB_BASE_PATH={base_path}",
+        "--env", f"XUI_PORT={PANEL_CONTAINER_PORT}",
+        "--env", "TZ=UTC",
+        "--env", "XUI_ENABLE_FAIL2BAN=false",
+        "--entrypoint", "/bin/sh",
+        image, "/usr/local/bin/iran-stack-3xui-entrypoint.sh",
+    ], timeout=60)
+
+
 def main() -> int:
     lock = json.loads((ROOT / "versions.lock.json").read_text(encoding="utf-8"))
     image = lock["components"]["x-ui"]["image"]
@@ -105,22 +127,7 @@ def main() -> int:
             raise RuntimeError("Installer did not persist the expected subPort value")
 
         base_path = secrets.token_urlsafe(36)
-        run([
-            "docker", "run", "--detach",
-            "--name", CONTAINER_NAME,
-            "--label", "com.docker.compose.project=iran-server-stack",
-            "--label", "com.docker.compose.service=x-ui",
-            "--network", "host",
-            "--volume", f"{runtime_dir}:/etc/x-ui",
-            "--volume", f"{runtime_root / '3xui-crontabs'}:/etc/crontabs",
-            "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
-            "--volume", f"{runtime_root / 'certs'}:/root/cert",
-            "--env", f"XUI_INIT_WEB_BASE_PATH={base_path}",
-            "--env", f"XUI_PORT={PANEL_CONTAINER_PORT}",
-            "--env", "TZ=UTC",
-            "--env", "XUI_ENABLE_FAIL2BAN=false",
-            image,
-        ])
+        start_panel_container(image, runtime_root, base_path)
 
         try:
             panel_host_port = PANEL_CONTAINER_PORT
@@ -166,7 +173,40 @@ def main() -> int:
             if health_status != "HEALTHY":
                 raise RuntimeError(f"operations.py panel health check returned {health_status}: {health_detail}")
 
-            print("PASS: pinned 3x-ui image started with the installer-prepared database.")
+            cron_line = "17 * * * * echo iran-stack-cron-persistence-fixture"
+            run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                '(crontab -l 2>/dev/null || true; echo "' + cron_line + '") | crontab -',
+            ])
+            cron_output = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
+            if cron_line not in cron_output:
+                raise RuntimeError("BusyBox crontab did not write the fixture job to the mounted spool")
+            cron_process = run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                'ps | grep -q "[c]rond"',
+            ], check=False)
+            if cron_process.returncode != 0:
+                raise RuntimeError("Docker entrypoint did not start crond")
+
+            run(["docker", "rm", "--force", CONTAINER_NAME], timeout=30)
+            start_panel_container(image, runtime_root, base_path)
+            if not wait_for_tcp(PANEL_CONTAINER_PORT, time.monotonic() + STARTUP_TIMEOUT):
+                raise RuntimeError("Panel listener did not recover after container recreation")
+            if not wait_for_tcp(SUB_CONTAINER_PORT, time.monotonic() + STARTUP_TIMEOUT):
+                raise RuntimeError("Subscription listener did not recover after container recreation")
+            cron_after_recreate = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
+            if cron_line not in cron_after_recreate:
+                raise RuntimeError("Root crontab job did not survive container recreation")
+            cron_process = run([
+                "docker", "exec", CONTAINER_NAME, "sh", "-c",
+                'ps | grep -q "[c]rond"',
+            ], check=False)
+            if cron_process.returncode != 0:
+                raise RuntimeError("crond did not restart after container recreation")
+
+            print("PASS: pinned 3x-ui image started through the Docker entrypoint wrapper.")
+            print("PASS: BusyBox crontab writes survive a real container recreation.")
+            print("PASS: crond is active before and after recreation.")
             print("PASS: subPort remained 18443 after application startup/migration.")
             print("PASS: operations.py verified container scope, both TCP listeners, read-only subPort, and private panel HTTP route.")
             return 0
