@@ -4,7 +4,7 @@ set -eu
 upstream_entrypoint="/app/DockerEntrypoint.sh"
 menu_script="/usr/bin/x-ui"
 
-if [ ! -x "$upstream_entrypoint" ]; then
+if [ ! -f "$upstream_entrypoint" ]; then
     echo "ERROR: expected upstream 3x-ui entrypoint not found: $upstream_entrypoint" >&2
     exit 1
 fi
@@ -37,4 +37,4 @@ if [ ! -f /root/.acme.sh/acme.sh ]; then
 fi
 
 # Preserve upstream fail2ban and ACME setup behavior.
-exec "$upstream_entrypoint" "$@"
+exec /bin/sh "$upstream_entrypoint" "$@"
