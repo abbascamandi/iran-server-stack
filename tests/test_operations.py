@@ -2190,8 +2190,8 @@ class PanelHealthTests(unittest.TestCase):
                     {"Type": "bind", "Source": str(source), "Destination": destination}
                     for source, destination in roots.items()
                 ],
-                {"Type": "bind", "Source": str(operations.PANEL_ENTRYPOINT_WRAPPER), "Destination": "/usr/local/bin/iran-stack-entrypoint.sh"},
-                {"Type": "bind", "Source": str(operations.PANEL_IP_RENEWAL_WRAPPER), "Destination": "/usr/local/sbin/panel-ip-renewal.sh"},
+                {"Type": "bind", "Source": str(operations.ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"), "Destination": "/usr/local/bin/iran-stack-entrypoint.sh"},
+                {"Type": "bind", "Source": str(operations.ROOT / "x-ui" / "panel-ip-renewal.sh"), "Destination": "/usr/local/sbin/panel-ip-renewal.sh"},
             ],
             "HostConfig": {"NetworkMode": "bridge"},
         }
