@@ -32,7 +32,7 @@ BOOTSTRAP_SCRIPT = ROOT / "bootstrap" / "install-prerequisites.sh"
 BASE_PATH_KEY = "XUI_INIT_WEB_BASE_PATH"
 BASE_PATH_PLACEHOLDER = "REPLACE_WITH_A_LONG_RANDOM_PATH"
 MIN_COMPOSE_VERSION = (2, 24)
-PANEL_DEFAULT_PORT = 2053
+PANEL_DEFAULT_PORT = 20530
 SUBSCRIPTION_DEFAULT_PORT = 18443
 XRAY_API_DEFAULT_PORT = 62789
 XRAY_METRICS_DEFAULT_PORT = 11111
@@ -540,7 +540,7 @@ def _stack_command(*arguments: str) -> list[str]:
 
 
 def prepare_panel_settings(root: Path = ROOT) -> None:
-    """Initialize the subscription port only in a fresh 3x-ui database."""
+    """Initialize safe listener settings only in a fresh 3x-ui database."""
     database_path = root / "runtime" / "3xui" / "x-ui.db"
     port = configured_subscription_port(root)
     try:
@@ -548,7 +548,10 @@ def prepare_panel_settings(root: Path = ROOT) -> None:
     except panel_settings.PanelSettingsError as exc:
         raise InstallerError(str(exc)) from exc
     if initialized:
-        print(f"Initialized 3x-ui subscription port in fresh database: TCP/{port}.")
+        print(
+            f"Initialized 3x-ui subscription port TCP/{port}; "
+            f"management port is configured as TCP/{configured_panel_port(root)}."
+        )
 
 
 def deploy(modules: Sequence[str], root: Path = ROOT) -> None:

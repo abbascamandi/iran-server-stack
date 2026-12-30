@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Initialize the 3x-ui v3.12.0 subscription setting in a fresh SQLite DB."""
+"""Initialize safe 3x-ui listener settings in a fresh SQLite DB."""
 from __future__ import annotations
 
 import os
@@ -70,9 +70,11 @@ def ensure_subscription_port(db_path: Path, port: int) -> bool:
                 connection.execute(
                     "CREATE INDEX idx_settings_key ON settings(key)"
                 )
-                connection.execute(
+                connection.executemany(
                     "INSERT INTO settings(key, value) VALUES (?, ?)",
-                    ("subPort", expected),
+                    [
+                        ("subPort", expected),
+                    ],
                 )
                 initialized = True
             else:

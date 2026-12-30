@@ -40,12 +40,6 @@ def run(command: list[str], *, check: bool = True, timeout: int = 60) -> str:
     return result.stdout.strip()
 
 
-def mapped_port(container_port: int) -> int:
-    output = run(["docker", "port", CONTAINER_NAME, f"{container_port}/tcp"])
-    endpoint = output.splitlines()[0].strip()
-    return int(endpoint.rsplit(":", 1)[1])
-
-
 def wait_for_tcp(port: int, deadline: float) -> bool:
     while time.monotonic() < deadline:
         try:
@@ -116,8 +110,7 @@ def main() -> int:
             "--name", CONTAINER_NAME,
             "--label", "com.docker.compose.project=iran-server-stack",
             "--label", "com.docker.compose.service=x-ui",
-            "--publish", "127.0.0.1::2053/tcp",
-            "--publish", "127.0.0.1::18443/tcp",
+            "--network", "host",
             "--volume", f"{runtime_dir}:/etc/x-ui",
             "--volume", f"{runtime_root / 'acme'}:/root/.acme.sh",
             "--volume", f"{runtime_root / 'certs'}:/root/cert",
@@ -129,8 +122,8 @@ def main() -> int:
         ])
 
         try:
-            panel_host_port = mapped_port(PANEL_CONTAINER_PORT)
-            sub_host_port = mapped_port(SUB_CONTAINER_PORT)
+            panel_host_port = PANEL_CONTAINER_PORT
+            sub_host_port = SUB_CONTAINER_PORT
             deadline = time.monotonic() + STARTUP_TIMEOUT
 
             while time.monotonic() < deadline:
@@ -160,7 +153,7 @@ def main() -> int:
 
             operations.RUNTIME_DIR = runtime_root
             inspected = json.loads(run(["docker", "inspect", CONTAINER_NAME]))[0]
-            operations.validate_container_scope("x-ui", inspected, require_host_network=False)
+            operations.validate_container_scope("x-ui", inspected, require_host_network=True)
             health_status, health_detail = operations.panel_application_health(
                 PANEL_CONTAINER_PORT,
                 SUB_CONTAINER_PORT,

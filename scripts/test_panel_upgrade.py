@@ -33,8 +33,8 @@ import stack  # noqa: E402
 REPOSITORY = stack.load_lock()["components"]["x-ui"]["repository"]
 BASELINE_VERSION = "v3.12.0"
 BASELINE_IMAGE_DIGEST = "sha256:5c7afa4188dcc2220b3f8a19993b0a8c8f9ff1804803259d3dad2595bc7c9ed5"
-CANDIDATE_VERSION = "v3.13.0"
-CANDIDATE_IMAGE_DIGEST = "sha256:d67f2c5eaf7e7fb137541cb747ff4879393558dc48c8d8746d085ea151c052b2"
+CANDIDATE_VERSION = "v3.13.5"
+CANDIDATE_IMAGE_DIGEST = "sha256:aff6305dcc8531dbb0dd2b54f45613f0555c5dcc70f803d91a7fad778f235702"
 PANEL_PORT = 2053
 SUB_PORT = 18443
 STARTUP_TIMEOUT = 120
@@ -78,7 +78,7 @@ def panel_schema_ready(db_path: Path) -> bool:
         "settings": {"id", "key", "value"},
         "inbounds": {"id", "remark", "port", "protocol", "tag", "enable"},
         "clients": {"id", "email", "sub_id", "uuid", "enable", "comment"},
-        # v3.12.0 baseline schema; v3.13.0 adds its incarnation column later.
+        # v3.12.0 baseline schema; v3.13.5 adds its incarnation column later.
         "client_inbounds": {"client_id", "inbound_id", "flow_override", "created_at"},
     }
     try:
@@ -446,7 +446,7 @@ def main() -> int:
             print(f"PASS: baseline {BASELINE_VERSION} started and a consistent pre-update snapshot was created.")
 
             # Failure injection: make only the existing SQLite file read-only.
-            # v3.13.0 must not limp into service or damage the v3.12.0 database
+            # v3.13.5 must not limp into service or damage the v3.12.0 database
             # when its migration cannot write. Container output is intentionally
             # suppressed because startup logs may contain generated credentials.
             database_before_failed_attempt = hashlib.sha256(db_path.read_bytes()).hexdigest()

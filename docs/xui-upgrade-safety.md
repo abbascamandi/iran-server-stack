@@ -3,7 +3,7 @@
 ## Scope
 
 The CI integration test exercises one explicit Docker image upgrade path:
-3x-ui v3.12.0 to v3.13.0. It runs only on an ephemeral GitHub Actions runner
+3x-ui v3.12.0 to v3.13.5. It runs only on an ephemeral GitHub Actions runner
 and uses a temporary runtime directory with synthetic settings, inbound,
 client, and client-to-inbound association records. It never reads .env,
 repository runtime/, production databases, real certificates, ACME accounts,
@@ -19,12 +19,12 @@ change after the integration and compatibility checks pass.
 1. The baseline v3.12.0 container initializes the disposable database.
 2. The manager's real snapshot implementation captures the panel database,
    ACME directory, and certificate directory while the panel is stopped.
-3. The v3.13.0 image starts against that database and exposes both management
+3. The v3.13.5 image starts against that database and exposes both management
    and subscription TCP listeners.
 4. SQLite reports PRAGMA integrity_check = ok; the synthetic settings row,
    configured subPort, disabled inbound record, client record, and their
    association survive migration.
-5. The v3.13.0 candidate serves both the raw /sub/{subId} and JSON
+5. The v3.13.5 candidate serves both the raw /sub/{subId} and JSON
    /json/{subId} HTTP endpoints using the enabled synthetic VLESS client,
    inbound, and client_inbounds association stored in the migrated SQLite
    database. The test checks the emitted UUID, subscriber host, and inbound
@@ -43,7 +43,7 @@ The separate release-level subscription test covers a local Xray client-to-
 server traffic path using generated subscription JSON, but it does not use this
 migrated SQLite fixture for that traffic test.
 
-## v3.13.0 geodata compatibility
+## v3.13.5 geodata compatibility
 
 The production Xray routing configuration supplied for review has no top-level
 `geodata` section and no custom DNS geodata references. It names the two Iran
@@ -55,29 +55,29 @@ databases only in `routing.rules`:
 Upstream issue #7780 concerns a different case: regional files declared only
 in the top-level Xray `geodata` section, without also being referenced by
 routing, DNS, transport, outbound, or inbound sniffing configuration. The
-v3.13.0 source scans `routing` and recognizes `ext:` tokens; its download
+v3.13.5 source scans `routing` and recognizes `ext:` tokens; its download
 allowlist includes both Iran database filenames. Therefore the reported #7780
 failure mode does not match the reviewed production configuration.
 
 The additional `panel-geodata-routing-compatibility` CI job checks this against
-the exact upstream v3.13.0 source. It runs upstream's missing-geofile and
+the exact upstream v3.13.5 source. It runs upstream's missing-geofile and
 on-demand restart tests, builds that release's Xray core, and runs its real-core
 routing test. It also injects a repository-owned synthetic fixture containing
-both Iran `ext:` references and asserts that the v3.13.0 downloader identifies
+both Iran `ext:` references and asserts that the v3.13.5 downloader identifies
 both files as missing/eligible for download. The fixture contains no real
 usernames, credentials, or production data.
 
-This establishes that v3.13.0's code path is designed to download the two
+This establishes that v3.13.5's code path is designed to download the two
 files when they are referenced in routing. It does not prove that the
 production host can reach the Iran geodata upstream at upgrade time. Before
 recreating the production container, outbound access to the configured
 geodata source(s) must be available; otherwise the files must be supplied
 through a separately verified, persistent asset path.
 
-## v3.13.0 subscription output and client data path
+## v3.13.5 subscription output and client data path
 
 The separate `panel-subscription-output-compatibility` CI job exercises the
-exact upstream v3.13.0 subscription implementation. It runs focused upstream
+exact upstream v3.13.5 subscription implementation. It runs focused upstream
 tests for VLESS and VMess JSON output, flat Trojan/Shadowsocks JSON server
 objects, and the golden share-link fixtures. It also builds the exact Xray
 core shipped by that release and runs the upstream end-to-end test
@@ -93,7 +93,7 @@ temporary SQLite database from `test_panel_upgrade.py` into the subscription
 server. Therefore it must not be interpreted as proof that every migrated
 production inbound/client record renders correctly after upgrade.
 
-## Other v3.13.0 compatibility notes
+## Other v3.13.5 compatibility notes
 
 - Xray-core 26.12.22 changes XDRIVE transport and the xmc mask wire format.
   Older cores cannot connect to the new core; clients and chained servers at
@@ -102,12 +102,12 @@ production inbound/client record renders correctly after upgrade.
   Clients using those JSON subscriptions should run Xray-core 25.10.15 or newer.
 - Regional Iran/Russia geo databases are no longer bundled in the Docker image.
   They are downloaded on demand, so the server must be able to reach the
-  configured upstream when a config first names them. In the v3.13.0 installer
+  configured upstream when a config first names them. In the v3.13.5 installer
   script, Iran assets (geoip_IR.dat and geosite_IR.dat) come from
   FDeghy/Iran-v2ray-rules; this is distinct from the global
   Loyalsoldier/v2ray-rules-dat source. The exact source selection is visible
-  in the v3.13.0 x-ui.sh:
-  https://github.com/MHSanaei/3x-ui/blob/v3.13.0/x-ui.sh
+  in the v3.13.5 x-ui.sh:
+  https://github.com/MHSanaei/3x-ui/blob/v3.13.5/x-ui.sh
 - On PostgreSQL the panel holds a session-level lock; installations using a
   pooler need session pooling or a direct connection.
 
@@ -130,7 +130,7 @@ Recovery uses the real snapshot restore implementation with the pre-update
 snapshot and starts the exact v3.12.0 baseline image again. The test verifies
 the settings sentinel, synthetic inbound/client association, subscription
 settings, ACME fixture, and certificate fixture after recovery. It then
-continues with the normal writable v3.12.0-to-v3.13.0 migration and the
+continues with the normal writable v3.12.0-to-v3.13.5 migration and the
 successful-upgrade rollback test.
 
 This failure injection proves fail-closed behavior when SQLite writes are
@@ -188,7 +188,7 @@ runtime directories only; they do not read or change production data.
 
 ## Upstream migration review
 
-The v3.13.0 release includes automatic rewrites for stored Xray outbound
+The v3.13.5 release includes automatic rewrites for stored Xray outbound
 settings, plus database initialization and normalization routines. A
 successful container start or file-level backup alone is not proof that all
 real-world settings are preserved. The test checks SQLite integrity and

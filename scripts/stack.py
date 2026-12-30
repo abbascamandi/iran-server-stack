@@ -143,7 +143,7 @@ def compose_document() -> dict[str, Any]:
             "XRAY_VMESS_AEAD_FORCED": "false",
             "XUI_ENABLE_FAIL2BAN": "false",
             "XUI_INIT_WEB_BASE_PATH": "${XUI_INIT_WEB_BASE_PATH:?Set XUI_INIT_WEB_BASE_PATH in .env}",
-            "XUI_PORT": "${XUI_PORT:-2053}"
+            "XUI_PORT": "${XUI_PORT:-20530}"
         },
         "volumes": [
             "./runtime/3xui:/etc/x-ui",

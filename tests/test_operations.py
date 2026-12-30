@@ -1825,7 +1825,7 @@ class PanelHealthTests(unittest.TestCase):
              patch.object(operations, "_panel_database_subscription_port", return_value="18443"), \
              patch.object(operations, "_panel_http_reachable", return_value=True):
             status, detail = operations.panel_application_health(
-                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+                20530, 18443, Path("/private/x-ui.db"), "a" * 40
             )
         self.assertEqual(status, "HEALTHY")
         self.assertIn("database subPort matches", detail)
@@ -1833,7 +1833,7 @@ class PanelHealthTests(unittest.TestCase):
     def test_panel_health_is_down_when_either_tcp_listener_fails(self):
         with patch.object(operations, "tcp_listener_open", side_effect=[True, False]):
             status, detail = operations.panel_application_health(
-                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+                20530, 18443, Path("/private/x-ui.db"), "a" * 40
             )
         self.assertEqual(status, "DOWN")
         self.assertIn("subscription TCP listener", detail)
@@ -1842,7 +1842,7 @@ class PanelHealthTests(unittest.TestCase):
         with patch.object(operations, "tcp_listener_open", return_value=True), \
              patch.object(operations, "_panel_database_subscription_port", return_value=None):
             status, _ = operations.panel_application_health(
-                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+                20530, 18443, Path("/private/x-ui.db"), "a" * 40
             )
         self.assertEqual(status, "UNVERIFIED")
 
@@ -1850,7 +1850,7 @@ class PanelHealthTests(unittest.TestCase):
         with patch.object(operations, "tcp_listener_open", return_value=True), \
              patch.object(operations, "_panel_database_subscription_port", return_value="2096"):
             status, _ = operations.panel_application_health(
-                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+                20530, 18443, Path("/private/x-ui.db"), "a" * 40
             )
         self.assertEqual(status, "DEGRADED")
 
@@ -1859,13 +1859,13 @@ class PanelHealthTests(unittest.TestCase):
              patch.object(operations, "_panel_database_subscription_port", return_value="18443"), \
              patch.object(operations, "_panel_http_reachable", return_value=False):
             status, _ = operations.panel_application_health(
-                2053, 18443, Path("/private/x-ui.db"), "a" * 40
+                20530, 18443, Path("/private/x-ui.db"), "a" * 40
             )
         self.assertEqual(status, "DEGRADED")
 
     def test_panel_http_probe_rejects_invalid_private_path_without_network_access(self):
         with patch.object(operations.socket, "create_connection") as connect:
-            self.assertFalse(operations._panel_http_reachable(2053, "../not-a-private-path"))
+            self.assertFalse(operations._panel_http_reachable(20530, "../not-a-private-path"))
         connect.assert_not_called()
 
     def test_panel_database_reader_returns_none_for_symlink(self):
