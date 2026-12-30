@@ -347,7 +347,150 @@ UFW در مسیر نصب پیش‌نیازها نصب می‌شود، اما خ�
 
 برای دستورهای بکاپ، اعتبارسنجی، Restore، نگهداری و برخورد با خطای بازیابی، [راهنمای Backup و Restore](backup-restore-runbook.md) را دنبال کن. Restore و تمرین rollback را فقط روی میزبان آزمایشی مستقل انجام بده.
 
-## ۱۱. پذیرش نهایی
+## ۱۱. به‌روزرسانی کنترل‌شدهٔ Aether و 3x-ui
+
+این مخزن برای به‌روزرسانی از imageهای digest-pinned و فرمان‌های اختصاصی خودش استفاده می‌کند. **برای سرویس‌های این پروژه از `docker compose pull`، تغییر دستی image در Compose، اجرای `x-ui update` یا نصب مجدد با اسکریپت upstream استفاده نکن.** این روش‌ها مسیر backup، بررسی سلامت، rollback و مدیریت lock مخزن را دور می‌زنند. به‌روزرسانی خودکار زمان‌بندی‌شده‌ای وجود ندارد؛ هر مرحله را آگاهانه اجرا کن.
+
+### ۱۱.۱. آماده‌سازی و دریافت تغییرات مخزن
+
+به‌روزرسانی نرم‌افزار مخزن و به‌روزرسانی image سرویس‌ها دو کار جدا هستند. ابتدا در پوشهٔ همین checkout قرار بگیر و مطمئن شو تغییر محلیِ ثبت‌نشده‌ای نداری:
+
+```bash
+cd /path/to/iran-server-stack
+git status --short
+git fetch origin
+git pull --ff-only
+```
+
+اگر `git status --short` خروجی دارد، قبل از pull یا هر عملیات deploy، تغییرها را بررسی و امن نگهداری کن؛ آن‌ها را کورکورانه حذف نکن. از همان checkout و مسیر runtimeای استفاده کن که کانتینرهای فعلی با آن ساخته شده‌اند. ابزارهای ارتقا مالکیت Compose و مسیرهای mount را کنترل می‌کنند و نباید کانتینر پروژهٔ دیگری را هدف بگیرند.
+
+پیش از انتخاب نسخه، releaseها و وضعیت lock را فقط‌خواندنی بررسی کن:
+
+```bash
+python3 scripts/releases.py check
+```
+
+### ۱۱.۲. ساخت و بررسی candidate
+
+candidate را بساز؛ این فرمان فقط اطلاعات نسخه و digest کاندید را آماده می‌کند و سرویس‌ها را pull، stop یا restart نمی‌کند:
+
+```bash
+python3 scripts/releases.py stage
+```
+
+فایل `versions.lock.candidate.json` را بازبینی کن. نام نسخه و digest هر مؤلفه باید همان چیزی باشد که قصد آزمایش آن را داری. candidate را با lock فعال اشتباه نگیر؛ تا پایان آزمون‌ها `versions.lock.json` نباید تغییر کند. اگر candidate مناسب نیست، ادامه نده.
+
+### ۱۱.۳. به‌روزرسانی Aether، یک نمونه در هر نوبت
+
+ابتدا سلامت همهٔ نمونه‌های فعلی را ثبت کن:
+
+```bash
+python3 scripts/operations.py health
+```
+
+اگر نمونه‌ای پیش از ارتقا سالم نیست، ابتدا علت را پیدا کن؛ ارتقا را راه‌حل حدسی برای سرویس ناسالم قرار نده. سپس فقط یک نمونه را هدف بگیر. برای نمونه:
+
+```bash
+sudo python3 scripts/operations.py update-aether aether-h2
+```
+
+شناسهٔ نمونه باید با نام سرویس Compose متناظر باشد؛ برای نمونهٔ دیگر، فرمان جداگانه اجرا کن:
+
+```bash
+sudo python3 scripts/operations.py update-aether aether-psiphon
+```
+
+ابزار image candidate را پیش از downtime دریافت می‌کند، فقط همان نمونه را متوقف می‌کند، از runtime data و فایل env خصوصی آن snapshot می‌گیرد و همان سرویس را با image جدید بازسازی می‌کند. سپس listener، مسیر HTTPS از طریق SOCKS5 و وضعیت مورد انتظار WARP را می‌سنجد. اگر آزمون شکست بخورد، تلاش می‌کند image و دادهٔ قبلی را خودکار برگرداند.
+
+پس از هر نمونه، خروجی فرمان و شناسهٔ backup را نگه دار و health همان نمونه را دوباره اجرا کن. تا وقتی نمونهٔ فعلی سالم نشده، سراغ نمونهٔ بعدی نرو:
+
+```bash
+python3 scripts/operations.py health aether-h2
+```
+
+برای نمونهٔ دوم نیز شناسهٔ خودش را جایگزین کن. آزمون واقعی کلاینت و مسیر ترافیک را هم انجام بده؛ صرفاً Running بودن کانتینر پذیرش نهایی نیست.
+
+### ۱۱.۴. به‌روزرسانی 3x-ui/Xray
+
+پنل را جدا از Aether و فقط پس از سالم‌بودن وضعیت فعلی آن ارتقا بده:
+
+```bash
+python3 scripts/operations.py health x-ui
+sudo python3 scripts/operations.py update-x-ui
+```
+
+این عملیات فقط سرویس `x-ui` را هدف می‌گیرد. ابزار candidate را پیش از توقف پنل pull می‌کند، از دیتابیس SQLite، وضعیت ACME و گواهی‌ها snapshot می‌سازد، سپس کانتینر را با image جدید بازسازی می‌کند. پس از startup، هر دو TCP listener مدیریت و Subscription، مقدار `subPort` در SQLite و endpoint مسیر خصوصی پنل بررسی می‌شوند. در صورت شکست، بازیابی خودکار با image و snapshot پیش از ارتقا آغاز می‌شود. شناسهٔ backup را نگه دار.
+
+پس از ارتقا، علاوه بر health، ورود به پنل، وجود inboundها و clientها، تنظیمات Xray و routing، لینک Subscription و اتصال یک کلاینت آزمایشی را بررسی کن. آزمون HTTP داخلی یا سلامت listener به‌تنهایی HTTPS عمومی، سازگاری همهٔ تنظیمات Xray یا اتصال کلاینت واقعی را ثابت نمی‌کند. اگر از گواهی IP استفاده می‌کنی، HTTPS پنل و HTTPS Subscription را جداگانه آزمایش کن؛ تنظیم TLS این دو listener مستقل است.
+
+**تغییر پورت پنل با ارتقای image فرق دارد.** اگر `XUI_PORT` را در `.env` تغییر داده‌ای، مقدار جدید فقط با render و recreate کانتینر وارد environment آن می‌شود:
+
+```bash
+python3 scripts/stack.py render
+sudo python3 scripts/stack.py up panel
+```
+
+سپس مقدار واقعی environment، listenerها و health را بررسی کن:
+
+```bash
+sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' x-ui-panel | grep '^XUI_PORT='
+sudo ss -lntp | grep -E ':(20530|18443)\\b' || true
+python3 scripts/operations.py health x-ui
+```
+
+پورت‌های نمونه در بالا مقدارهای پیش‌فرض هستند؛ اگر در `.env` مقدار دیگری انتخاب کرده‌ای، همان را بررسی کن. متغیر `XUI_PORT` در زمان اجرا بر مقدار `webPort` دیتابیس اولویت دارد؛ تغییر پورت در UI به‌تنهایی environment قدیمی کانتینر را اصلاح نمی‌کند. از طرف دیگر، تغییر `.env` به‌تنهایی نیز کانتینر در حال اجرا را تغییر نمی‌دهد.
+
+اگر پس از recreate هیچ listenerای بالا نیامد یا health برابر `DOWN` شد، **promote نکن و عملیات تغییر دیگری انجام نده.** ابتدا وضعیت و log را ثبت کن:
+
+```bash
+sudo docker ps -a --filter name=x-ui-panel
+sudo docker logs --tail=200 x-ui-panel
+sudo docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.State.Error}}' x-ui-panel
+sudo ss -lntp
+python3 scripts/operations.py health x-ui
+```
+
+علت را از log و تنظیمات مؤثر پیدا کن؛ نصب مجدد، حذف volume، پاک‌کردن دیتابیس یا اجرای `docker compose down -v` روش عیب‌یابی نیست. اگر این شکست هنگام ارتقای candidate رخ داده، ابتدا نتیجهٔ rollback خودکار و شناسه‌های backup را بررسی کن. اگر بازیابی خودکار هم شکست خورده، runtime و هر دو شناسهٔ backup را حفظ کن و طبق راهنمای Backup/Restore برای بازیابی دستی اقدام کن.
+
+### ۱۱.۵. Promote کردن نسخهٔ آزمایش‌شده
+
+Promote مرحله‌ای جدا و صریح است و فقط پس از پذیرش کامل انجام می‌شود. ابتدا پنل را promote کن، اگر candidate آن را با موفقیت آزمایش کرده‌ای:
+
+```bash
+python3 scripts/releases.py promote x-ui
+```
+
+این فرمان فقط lock فعال را تغییر می‌دهد؛ کانتینر را deploy یا restart نمی‌کند. برای Aether، فقط وقتی **تمام نمونه‌های Aether** به candidate ارتقا یافته و جداگانه آزمایش شده‌اند، اجرا کن:
+
+```bash
+python3 scripts/releases.py promote aether
+```
+
+اگر فقط یک نمونه را ارتقا داده‌ای، lock سراسری Aether را promote نکن؛ نمونه‌های دیگر ممکن است هنوز image قبلی را اجرا کنند. تا پیش از promote، نسخهٔ قبلی همچنان مرجع lock فعال است.
+
+### ۱۱.۶. Rollback در صورت شکست
+
+برای پنل، شناسهٔ snapshot پیش از ارتقا را به‌کار ببر:
+
+```bash
+sudo python3 scripts/operations.py rollback BACKUP_ID
+```
+
+این فرمان image قبلی را با دیتابیس و فایل‌های ACME/گواهی همان snapshot بازمی‌گرداند. اگر lock قبلاً promote شده باشد، فقط پس از موفقیت بازیابی و health check، lock نیز به نسخهٔ قبلی برمی‌گردد.
+
+برای Aether، rollback هر نمونه باید با snapshot متناظر همان نمونه انجام شود. اگر چند نمونه candidate را اجرا می‌کنند یا lock سراسری Aether promote شده است، از rollback گروهی استفاده کن و برای هر نمونهٔ درگیر شناسهٔ `pre-update` خودش را بده:
+
+```bash
+sudo python3 scripts/operations.py rollback-release BACKUP_ID_H2 BACKUP_ID_PSIPHON
+```
+
+فقط نمونه‌هایی را وارد کن که واقعاً candidate را اجرا می‌کنند؛ شناسه‌ها را از خروجی update بردار. rollback دیتابیس 3x-ui باید همیشه همراه image دقیق همان زمان باشد؛ دیتابیس قدیمی را زیر image جدید اجرا نکن. اگر پیام شکست بازیابی ایمنی را دیدی، عملیات را پشت سر هم تکرار نکن و هیچ backup یا runtimeای را حذف نکن.
+
+**محدودیت آزمون‌ها:** CI مهاجرت و rollback را با داده‌های ساختگی روی runner موقت آزمایش می‌کند. این آزمون جایگزین بررسی کلاینت‌های واقعی، تنظیمات خاص Xray، دسترسی GeoData، گواهی‌ها، شبکهٔ دیتاسنتر و تمرین Restore روی میزبان آزمایشی نیست. روی سرور دارای کاربران واقعی، آزمون ارتقا یا rollback انجام نده؛ ابتدا میزبان مستقل و پنجرهٔ نگهداری لازم است.
+
+---
+
+## ۱۲. پذیرش نهایی
 
 نصب اولیه پایان کار نیست. پیش از استفادهٔ عملیاتی، مراحل ترافیک واقعی Aether، اتصال کلاینت، routing، صدور و تمدید گواهی، Backup/Restore، ارتقا و Rollback و reboot میزبان را در [چک‌لیست پذیرش نهایی](final-clean-host-acceptance-checklist.md) اجرا کن.
 
