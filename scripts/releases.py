@@ -210,8 +210,11 @@ def verify_xui_deployed(candidate_image: str) -> None:
         raise ReleaseError("x-ui-panel is not using the expected host network")
     expected_mounts = {
         (os.path.realpath(ROOT / "runtime" / "3xui"), "/etc/x-ui"),
+        (os.path.realpath(ROOT / "runtime" / "3xui-crontabs"), "/etc/crontabs"),
         (os.path.realpath(ROOT / "runtime" / "acme"), "/root/.acme.sh"),
         (os.path.realpath(ROOT / "runtime" / "certs"), "/root/cert"),
+        (os.path.realpath(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"), "/usr/local/bin/iran-stack-entrypoint.sh"),
+        (os.path.realpath(ROOT / "x-ui" / "panel-ip-renewal.sh"), "/usr/local/sbin/panel-ip-renewal.sh"),
     }
     actual_mounts = {
         (os.path.realpath(mount.get("Source", "")), mount.get("Destination"))
