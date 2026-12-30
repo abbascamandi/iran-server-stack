@@ -170,6 +170,7 @@ class OperationsTests(unittest.TestCase):
             runtime = root / "runtime"
             content = {
                 runtime / "3xui" / "db.sqlite": "database-state",
+                runtime / "3xui-crontabs" / "root": "persistent-crontab",
                 runtime / "acme" / "account.conf": "acme-state",
                 runtime / "certs" / "panel.crt": "certificate-state",
             }
@@ -1905,12 +1906,13 @@ class PanelHealthTests(unittest.TestCase):
             root = Path(temp_dir)
             runtime = root / "runtime"
             (runtime / "aether" / "h2").mkdir(parents=True)
-            for relative in ("3xui", "acme", "certs"):
+            for relative in ("3xui", "3xui-crontabs", "acme", "certs"):
                 (runtime / relative).mkdir(parents=True)
             (runtime / "aether" / "h2" / "sentinel.txt").write_text("aether-state", encoding="utf-8")
             (runtime / "3xui" / "sentinel.txt").write_text("panel-state", encoding="utf-8")
             (runtime / "acme" / "sentinel.txt").write_text("acme-state", encoding="utf-8")
             (runtime / "certs" / "sentinel.txt").write_text("certificate-state", encoding="utf-8")
+            (runtime / "3xui-crontabs" / "root").write_text("cron-state", encoding="utf-8")
             backup_dir = root / "backups"
 
             images = {
