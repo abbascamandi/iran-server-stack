@@ -432,6 +432,7 @@ class ReleaseTests(unittest.TestCase):
                     {"Type": "bind", "Source": str(root / "runtime/3xui-crontabs"), "Destination": "/etc/crontabs"},
                     {"Type": "bind", "Source": str(root / "runtime/acme"), "Destination": "/root/.acme.sh"},
                     {"Type": "bind", "Source": str(root / "runtime/certs"), "Destination": "/root/cert"},
+                    {"Type": "bind", "Source": str(ROOT / "x-ui" / "docker-entrypoint-wrapper.sh"), "Destination": "/usr/local/bin/iran-stack-3xui-entrypoint.sh"},
                 ],
             }
             inspect = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
