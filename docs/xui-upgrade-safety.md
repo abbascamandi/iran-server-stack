@@ -76,7 +76,7 @@ through a separately verified, persistent asset path.
 
 ## v3.13.5 Docker/Alpine IP certificate behavior
 
-The v3.13.5 panel script still attempts to enable cron through OpenRC for Alpine. That path is unavailable in the official Docker container, so the repository's version-guarded entrypoint wrapper bypasses only that host-service branch, starts BusyBox `crond`, and changes the saved IP-certificate reload command to the container's verified PID-1 signal sequence. The wrapper refuses startup if the expected upstream hooks are missing or changed.
+The v3.13.5 panel script still attempts to enable cron through OpenRC for Alpine. That path is unavailable in the official Docker container, so the repository's version-guarded entrypoint wrapper bypasses only that host-service branch, starts BusyBox `crond`, and changes the saved IP-certificate reload command to the project's Docker PID-1 signal sequence. The actual certificate reload effect still requires a real renewal-window check on v3.13.5. The wrapper refuses startup if the expected upstream hooks are missing or changed.
 
 The root crontab is persisted at `runtime/3xui-crontabs:/etc/crontabs`. Before the first recreate of an existing installation, the stack imports `/etc/crontabs/root` from the old container only after validating its Compose ownership, checkout path, network mode, and exact legacy bind mounts. Backup/Restore now includes this directory.
 
