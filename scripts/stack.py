@@ -317,7 +317,9 @@ def _read_existing_panel_crontab(root: Path, cron_dir: Path) -> bytes | None:
         (os.path.realpath(root / "runtime" / "certs"), "/root/cert"),
     }
     current_mounts = legacy_mounts | {
-        (os.path.realpath(root / "runtime" / "3xui-crontabs"), "/etc/crontabs")
+        (os.path.realpath(root / "runtime" / "3xui-crontabs"), "/etc/crontabs"),
+        (os.path.realpath(root / "x-ui" / "docker-entrypoint-wrapper.sh"),
+         "/usr/local/bin/iran-stack-3xui-entrypoint.sh"),
     }
     if actual_mounts not in (legacy_mounts, current_mounts):
         raise StackError("Refusing crontab migration: existing panel runtime mounts do not match this checkout")
