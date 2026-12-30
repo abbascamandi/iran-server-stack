@@ -102,9 +102,9 @@ def main() -> int:
         generation = runtime_root / "certs" / "ip" / ".xui-ip-ssl" / "gen.test"
         generation.mkdir(mode=0o700, parents=True)
         (runtime_root / "certs" / "ip" / ".xui-ip-ssl" / "current").symlink_to("gen.test")
-        (generation / "config").write_text("managed_reload=old\\nmanaged_ipv4=192.0.2.10\\n", encoding="utf-8")
+        (generation / "config").write_text("managed_reload=old\nmanaged_ipv4=192.0.2.10\n", encoding="utf-8")
         renewal_script = generation / "renew-v1"
-        renewal_script.write_text("#!/bin/sh\\ntouch /tmp/panel-ip-renewal-ran\\n", encoding="utf-8")
+        renewal_script.write_text("#!/bin/sh\ntouch /tmp/panel-ip-renewal-ran\n", encoding="utf-8")
         renewal_script.chmod(0o700)
         db_path = runtime_dir / "x-ui.db"
 
@@ -121,7 +121,7 @@ def main() -> int:
             "--label", "com.docker.compose.project=iran-server-stack",
             "--label", "com.docker.compose.service=x-ui",
             "--network", "host",
-            "--entrypoint", "/usr/local/bin/iran-stack-entrypoint.sh",
+            "--entrypoint", "/bin/sh",
             "--volume", f"{ROOT / 'x-ui' / 'docker-entrypoint-wrapper.sh'}:/usr/local/bin/iran-stack-entrypoint.sh:ro",
             "--volume", f"{ROOT / 'x-ui' / 'panel-ip-renewal.sh'}:/usr/local/sbin/panel-ip-renewal.sh:ro",
             "--volume", f"{runtime_dir}:/etc/x-ui",
@@ -132,8 +132,9 @@ def main() -> int:
             "--env", f"XUI_PORT={PANEL_CONTAINER_PORT}",
             "--env", "TZ=UTC",
             "--env", "XUI_ENABLE_FAIL2BAN=false",
-            image,
+            image, "/usr/local/bin/iran-stack-entrypoint.sh",
         ])
+        container_command = None
 
         try:
             panel_host_port = PANEL_CONTAINER_PORT
@@ -187,7 +188,7 @@ def main() -> int:
                 "docker", "exec", CONTAINER_NAME, "grep", "^managed_reload=",
                 "/root/cert/ip/.xui-ip-ssl/current/config",
             ])
-            expected_reload = r"managed_reload=kill\\ -HUP\\ 1\\;\\ sleep 1\\;\\ kill -USR1 1"
+            expected_reload = r"managed_reload=kill\ -HUP\ 1\;\ sleep\ 1\;\ kill\ -USR1\ 1"
             if reload_setting != expected_reload:
                 raise RuntimeError("IP renewal wrapper did not install the validated Docker reload command")
             marker = run([
