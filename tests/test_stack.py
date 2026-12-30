@@ -155,6 +155,35 @@ class StackTests(unittest.TestCase):
             self.assertTrue((root / "runtime/3xui").is_dir())
             self.assertFalse((root / "runtime/aether").exists())
 
+    def test_panel_runtime_refuses_to_import_crontab_from_foreign_container(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            runtime = root / "runtime"
+            for name in ("3xui", "acme", "certs"):
+                (runtime / name).mkdir(parents=True)
+            container = {
+                "Config": {"Labels": {
+                    "com.docker.compose.project": "some-other-project",
+                    "com.docker.compose.service": "x-ui",
+                    "com.docker.compose.project.working_dir": str(root),
+                }},
+                "HostConfig": {"NetworkMode": "host"},
+                "Mounts": [
+                    {"Type": "bind", "Source": str(runtime / "3xui"), "Destination": "/etc/x-ui"},
+                    {"Type": "bind", "Source": str(runtime / "acme"), "Destination": "/root/.acme.sh"},
+                    {"Type": "bind", "Source": str(runtime / "certs"), "Destination": "/root/cert"},
+                ],
+            }
+            fake = SimpleNamespace(returncode=0, stdout=json.dumps([container]), stderr="")
+            with patch.object(stack.subprocess, "run", return_value=fake):
+                with self.assertRaises(stack.StackError):
+                    stack._prepare_runtime_for_services(["x-ui"], root=root)
+            self.assertFalse((runtime / "3xui-crontabs" / "root").exists())
+
     def test_panel_runtime_never_overwrites_existing_host_crontab(self):
         import tempfile
         from unittest.mock import patch
