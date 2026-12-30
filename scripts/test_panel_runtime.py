@@ -205,7 +205,7 @@ def main() -> int:
             ])
             cron_output = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
             if cron_line not in cron_output:
-                raise RuntimeError("BusyBox crontab did not write the fixture job to the mounted spool")
+                raise RuntimeError("BusyBox crontab did not write the IP renewal job to the mounted spool")
             cron_process = run([
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
                 'ps | grep -q "[c]rond" && echo running',
@@ -224,7 +224,7 @@ def main() -> int:
                 raise RuntimeError("Subscription listener did not recover after container recreation")
             cron_after_recreate = run(["docker", "exec", CONTAINER_NAME, "crontab", "-l"])
             if cron_line not in cron_after_recreate:
-                raise RuntimeError("Root crontab job did not survive container recreation")
+                raise RuntimeError("IP renewal job did not survive container recreation")
             cron_process = run([
                 "docker", "exec", CONTAINER_NAME, "sh", "-c",
                 'ps | grep -q "[c]rond" && echo running',
