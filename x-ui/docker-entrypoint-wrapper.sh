@@ -13,8 +13,7 @@ fi
 if [ -f "$menu_script" ]; then
     if grep -Fq "ip_ssl_enable_openrc_cron() {" "$menu_script"; then
         if ! grep -Fq "IRAN_SERVER_STACK_DOCKER" "$menu_script"; then
-            sed -i '/^ip_ssl_enable_openrc_cron() {/a\\
-    [[ "${IRAN_SERVER_STACK_DOCKER:-}" == "1" ]] && return 0' "$menu_script"
+            sed -i '/^ip_ssl_enable_openrc_cron() {/a\    [[ "${IRAN_SERVER_STACK_DOCKER:-}" == "1" ]] \&\& return 0' "$menu_script"
         fi
     elif ! grep -Fq "IRAN_SERVER_STACK_DOCKER" "$menu_script"; then
         echo "ERROR: cannot identify the pinned 3x-ui Alpine cron hook; refusing unsafe IP-certificate setup" >&2
