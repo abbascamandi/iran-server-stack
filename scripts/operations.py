@@ -85,8 +85,6 @@ def required_mount_mapping(service: str) -> dict[Path, str]:
     roots = service_roots(service)
     if service == "x-ui":
         return {
-            PANEL_ENTRYPOINT_WRAPPER: "/usr/local/bin/iran-stack-entrypoint.sh",
-            PANEL_IP_RENEWAL_WRAPPER: "/usr/local/sbin/panel-ip-renewal.sh",
             roots[0]: "/etc/x-ui",
             roots[1]: "/etc/crontabs",
             roots[2]: "/root/.acme.sh",
@@ -96,8 +94,7 @@ def required_mount_mapping(service: str) -> dict[Path, str]:
 
 
 def required_mount_roots(service: str) -> list[Path]:
-    """Runtime data roots to snapshot; code mounts are validated but never archived."""
-    return service_roots(service)
+    return list(required_mount_mapping(service).keys())
 
 
 def env_file_for(service: str) -> Path:
@@ -211,6 +208,11 @@ def validate_container_scope(service: str, container: dict[str, Any], *, require
         (os.path.realpath(source), destination)
         for source, destination in required_mount_mapping(service).items()
     }
+    if service == "x-ui":
+        expected_mounts.update({
+            (os.path.realpath(PANEL_ENTRYPOINT_WRAPPER), "/usr/local/bin/iran-stack-entrypoint.sh"),
+            (os.path.realpath(PANEL_IP_RENEWAL_WRAPPER), "/usr/local/sbin/panel-ip-renewal.sh"),
+        })
     if not expected_mounts.issubset(actual_mounts):
         raise OperationsError(
             f"Refusing to operate on {service}: runtime mount paths/destinations do not match this checkout"
