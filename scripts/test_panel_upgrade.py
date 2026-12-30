@@ -120,7 +120,7 @@ def start_panel(name: str, image: str, runtime: Path, *, database_read_only: boo
         "docker", "run", "--detach", "--name", name,
         "--publish", "127.0.0.1::2053/tcp",
         "--publish", "127.0.0.1::18443/tcp",
-        "--entrypoint", "/usr/local/bin/iran-stack-entrypoint.sh",
+        "--entrypoint", "/bin/sh",
         "--volume", f"{ROOT / 'x-ui' / 'docker-entrypoint-wrapper.sh'}:/usr/local/bin/iran-stack-entrypoint.sh:ro",
         "--volume", f"{ROOT / 'x-ui' / 'panel-ip-renewal.sh'}:/usr/local/sbin/panel-ip-renewal.sh:ro",
         "--volume", f"{runtime / '3xui'}:/etc/x-ui",
@@ -136,7 +136,7 @@ def start_panel(name: str, image: str, runtime: Path, *, database_read_only: boo
         # the disposable runtime writable. A candidate requiring a DB migration
         # must fail closed instead of partially rewriting the old database.
         args.extend(["--volume", f"{runtime / '3xui' / 'x-ui.db'}:/etc/x-ui/x-ui.db:ro"])
-    args.append(image)
+    args.extend([image, "/usr/local/bin/iran-stack-entrypoint.sh"])
     run(args, timeout=60)
     return wait_for_panel(name, runtime / "3xui" / "x-ui.db", time.monotonic() + STARTUP_TIMEOUT)
 
